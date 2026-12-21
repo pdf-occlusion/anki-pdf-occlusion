@@ -14,9 +14,10 @@ Editing:
   - Drag any corner handle of a selected box to resize
   - Drag an edge of a selected box to resize it horizontally or vertically
     only. Edges have no drawn handle — hover one and the cursor changes.
-  - With the Select tool, drag just outside a corner to rotate the box (a
+  - With the Select tool, drag the round knob above a selected box, or just
+    outside a corner, to rotate the box (a
     multi-selection turns together around its centre); Shift snaps to 15°.
-    Also hover-only. Draw keeps that space for starting the next box.
+    Draw keeps that space for starting the next box.
   - Arrow keys nudge selected boxes by 1 px (Shift = 10 px)
   - Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo
   - Ctrl+C / Ctrl+V copy / paste boxes — the clipboard survives slide
@@ -111,6 +112,11 @@ _DRAG_THRESHOLD = 4   # screen px before a press becomes a drag
 _EDGE_GRAB = 5        # screen px
 _ROT_RING = 18        # screen px
 _ROT_SNAP = 15        # degrees, while Shift is held
+# The rotate knob: a small round handle on a short stalk above the top edge
+# of a box selected under the Select tool, so rotation can be found without
+# hunting for the hover zone past a corner (which still works too).
+_KNOB_STALK = 18      # screen px from the top edge to the knob's centre
+_KNOB_R = 5           # screen px radius
 
 # handle name -> (anchor corner that stays put, axes the drag is free to change)
 _RESIZE_HANDLES = {
@@ -495,6 +501,17 @@ class _Box:
             if d <= _ROT_RING and (best_d is None or d < best_d):
                 best, best_d = name, d
         return best
+
+    def knob_point(self, zoom: float) -> QPoint:
+        """Screen centre of the rotate knob, which turns with the box."""
+        n = self.norm()
+        local = QPointF(n.x + n.w / 2.0, n.y - _KNOB_STALK / zoom)
+        w = self.to_world(local)
+        return QPoint(int(round(w.x() * zoom)), int(round(w.y() * zoom)))
+
+    def knob_at(self, sx: int, sy: int, zoom: float) -> bool:
+        k = self.knob_point(zoom)
+        return math.hypot(sx - k.x(), sy - k.y()) <= _KNOB_R + 3
 
 
 # ---------------------------------------------------------- OcclusionCanvas
@@ -1274,8 +1291,8 @@ class OcclusionCanvas(QWidget):
         self.update()
 
     def reset_rotation_selected(self):
-        """Straighten every selected box (rotation has no drawn handle, so
-        there has to be a way back that isn't a careful drag)."""
+        """Straighten every selected box (getting back to exactly 0° by
+        dragging is fiddly, so there has to be a way back that isn't a drag)."""
         turned = [b for b in self._selected if b.angle]
         if not turned:
             return
@@ -1590,6 +1607,17 @@ class OcclusionCanvas(QWidget):
                 for h in _local_handles(r):
                     p.fillRect(h, hfill)
                     p.drawRect(h)
+                # the rotate knob, Select tool only (under Draw that spot
+                # starts the next box)
+                if self._tool == "select":
+                    top = QPoint(r.center().x(), r.top())
+                    knob = QPoint(top.x(), top.y() - _KNOB_STALK)
+                    p.setPen(QPen(hfill, 1.5))
+                    p.drawLine(top, knob)
+                    p.setPen(QPen(_HANDLE_OUTLINE, 1.5))
+                    p.setBrush(hfill)
+                    p.drawEllipse(knob, _KNOB_R, _KNOB_R)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
 
             if turned:
                 p.restore()
@@ -1705,6 +1733,9 @@ class OcclusionCanvas(QWidget):
         """
         if self._tool != "select":
             return None, None
+        for box in reversed(self._boxes):
+            if box in self._selected and box.knob_at(spos.x(), spos.y(), self._disp):
+                return box, "knob"
         for box in reversed(self._boxes):
             if box not in self._selected:
                 continue
