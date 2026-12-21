@@ -10,6 +10,7 @@ Pages are returned as QImage so the rest of the add-on never touches the
 rendering backend directly.
 """
 import os
+import re
 import platform
 import sys
 from typing import Optional
@@ -394,8 +395,10 @@ def get_page_text(path: str, page_index: int) -> str:
 
 def _tidy_page_text(raw: str) -> str:
     """Normalise line endings, drop blank lines, and rejoin split words."""
+    # pdfium's mark for a hyphen that breaks a word over two lines
+    raw = re.sub("\ufffe(?:\r\n|\r|\n)?", "", raw or "")
     lines = []
-    for line in (raw or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = line.replace("\u00a0", " ").strip()
         if line:
             lines.append(line)

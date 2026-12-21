@@ -303,6 +303,10 @@ def _page_words(path: str, page_index: int, scale: float) -> list:
                     continue
                 if right <= left or top <= bottom:
                     continue
+                # pdfium marks a hyphen that breaks a word over two lines as
+                # U+FFFE: the word is whole without it (as _tidy_page_text does)
+                if ch == "\ufffe":
+                    ch = ""
                 if cur is None:
                     cur = [ch, left, bottom, right, top]
                 else:
