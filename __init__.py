@@ -324,7 +324,10 @@ def _announce() -> None:
     box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
     telemetry.track("announcement_shown", n=ANNOUNCEMENT)
     box.exec()
-    clicked = box.clickedButton()
+    try:
+        clicked = box.clickedButton()
+    except RuntimeError:    # Anki closed with the message still open
+        return
     choice = "review" if clicked is review_btn else "web" if clicked is web_btn else "not_now"
     telemetry.track("announcement_choice", n=ANNOUNCEMENT, choice=choice,
                     opened=choice != "not_now")
