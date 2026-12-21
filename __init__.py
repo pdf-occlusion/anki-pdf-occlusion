@@ -253,10 +253,55 @@ def _install_result(log) -> tuple:
     return "unknown", repr(log)[:300]
 
 
+_deferred_message = None
+
+
+def _server_message(reply) -> None:
+    """A message set on the server (ADDON_MESSAGE): shown once per computer,
+    at a quiet moment, so news reaches people without a new release."""
+    global _deferred_message
+    import re
+    import webbrowser
+    from aqt.qt import QIcon, QMessageBox
+    from . import telemetry
+
+    m = (reply or {}).get("message")
+    if not isinstance(m, dict) or not m.get("text"):
+        return
+    mid = re.sub(r"[^\w.-]", "", str(m.get("id") or ""))[:40]
+    if not mid or not mw.col or _seen_version(f"message_{mid}"):
+        return
+    if not _quiet():
+        _deferred_message = reply
+        return
+    _deferred_message = None
+    _record_version(f"message_{mid}", 1)
+    box = QMessageBox(mw)
+    box.setWindowTitle("PDF Occlusion")
+    box.setText(str(m.get("title") or "PDF Occlusion"))
+    box.setInformativeText(str(m["text"]))
+    box.setIconPixmap(QIcon(os.path.join(os.path.dirname(__file__), "logo.svg")).pixmap(56, 56))
+    url = str(m.get("url") or "")
+    go = box.addButton(str(m["button"]), QMessageBox.ButtonRole.AcceptRole) \
+        if m.get("button") and url.startswith("https://") else None
+    box.addButton("Not Now" if go else "OK", QMessageBox.ButtonRole.RejectRole)
+    telemetry.track("message_shown", id=mid)
+    box.exec()
+    try:
+        clicked = go is not None and box.clickedButton() is go
+    except RuntimeError:    # Anki closed with the message still open
+        return
+    telemetry.track("message_choice", id=mid, clicked=clicked)
+    if clicked:
+        webbrowser.open(url)
+
+
 def _after_hello(reply) -> None:
     from . import telemetry
     from .version import VERSION
     global _deferred_update
+
+    _server_message(reply)
 
     latest = (reply or {}).get("latest_version")
     addon_id = telemetry.addon_dir_id()
@@ -426,6 +471,8 @@ def _at_quiet_moment() -> None:
     web_inbox.build_ready()
     if _deferred_update is not None:
         _after_hello(_deferred_update)
+    elif _deferred_message is not None:
+        _server_message(_deferred_message)
 
 
 def _on_state_did_change(new_state, _old_state) -> None:
