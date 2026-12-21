@@ -26,8 +26,16 @@ def open_pdf_occlusion(editor: Editor = None, origin: str = ""):
         note = getattr(editor, "note", None)
         if note is not None and getattr(note, "id", None):
             note_id = note.id
-    dlg = PDFOcclusionDialog(mw, editor=editor, note_id=note_id)
-    dlg.exec()
+    from . import web_inbox
+    web_inbox.window_open = True
+    web_inbox.check("window")       # builds once the window has closed
+    _check_for_update()
+    try:
+        dlg = PDFOcclusionDialog(mw, editor=editor, note_id=note_id)
+        dlg.exec()
+    finally:
+        web_inbox.window_open = False
+        _at_quiet_moment()
 
 
 # ── Tools menu entry ──────────────────────────────────────────────────────────
@@ -199,9 +207,56 @@ def _migrate_media() -> None:
 # from AnkiWeb that is older installs the update straight away through Anki's
 # own updater, once per release, and Anki asks for a restart.
 
+_deferred_update = None     # a hello reply whose update waits for a quiet moment
+_last_update_check = 0.0
+_UPDATE_EVERY_S = 3 * 3600
+_UPDATE_MIN_GAP_S = 30 * 60
+
+
+def _quiet() -> bool:
+    """Nothing the user is in the middle of: the deck list or an overview,
+    with the PDF Occlusion window closed."""
+    from . import web_inbox
+    return web_inbox.quiet()
+
+
+def _check_for_update(force: bool = False) -> None:
+    """Say hello now (at most every 30 minutes unless forced); an update the
+    reply announces installs at the next quiet moment."""
+    import time
+    from . import telemetry
+    global _last_update_check
+    now = time.time()
+    if not force and now - _last_update_check < _UPDATE_MIN_GAP_S:
+        return
+    _last_update_check = now
+    telemetry.flush(on_reply=_after_hello)
+
+
+def _install_result(log) -> tuple:
+    """(result, error text) from Anki's updater log. result is "ok",
+    "install_error", "download_error", "no_log" or "unknown"; the classes
+    are matched by name so older Anki versions work too."""
+    if not log:
+        return "no_log", ""
+    entries = [e for e in log if isinstance(e, (tuple, list)) and len(e) == 2]
+    for _id, entry in entries:
+        kind = type(entry).__name__
+        if kind == "InstallError":
+            return "install_error", str(getattr(entry, "errmsg", ""))[:300]
+        if kind == "DownloadError":
+            code = getattr(entry, "status_code", None)
+            exc = getattr(entry, "exception", None)
+            return "download_error", (f"HTTP {code}" if code is not None else repr(exc))[:300]
+    if any(type(e).__name__ == "InstallOk" for _i, e in entries):
+        return "ok", ""
+    return "unknown", repr(log)[:300]
+
+
 def _after_hello(reply) -> None:
     from . import telemetry
     from .version import VERSION
+    global _deferred_update
 
     latest = (reply or {}).get("latest_version")
     addon_id = telemetry.addon_dir_id()
@@ -210,6 +265,11 @@ def _after_hello(reply) -> None:
     marker = f"update_tried_{latest}"
     if _seen_version(marker):
         return
+    if not _quiet():
+        # not mid-review or with the PDF Occlusion window open
+        _deferred_update = reply
+        return
+    _deferred_update = None
     import sys
     if sys.platform.startswith("win") and "pypdfium2_raw" in sys.modules:
         # pdfium is loaded, and if it was loaded from inside the add-on folder
@@ -219,7 +279,9 @@ def _after_hello(reply) -> None:
     telemetry.track("update_started", to=latest)
 
     def done(log) -> None:
-        telemetry.track("update_finished", to=latest, ok=bool(log))
+        result, error = _install_result(log)
+        telemetry.track("update_finished", to=latest, ok=result == "ok",
+                        result=result, error=error)
         telemetry.flush()
         if log:
             from aqt.addons import show_log_to_user
@@ -264,24 +326,135 @@ def _announce() -> None:
         open_pdf_occlusion(origin="announcement")
 
 
-def _on_profile_did_open() -> None:
+# ── Studying, counted once a day ─────────────────────────────────────────────
+#
+# One event per finished day: how many reviews of PDF Occlusion cards there
+# were that day, and on how many cards. Days with none send nothing. Up to a
+# week is caught up after a break; the last day sent is kept in user_files.
+
+def _own_note_type_ids(col) -> list:
+    from .card_builder import _carries_our_mark, is_own_note_type
+    name = _get_config().get("note_type_name", "PDF Occlusion")
+    ids = []
+    for nt in col.models.all():
+        if is_own_note_type(nt) and (_carries_our_mark(nt)
+                                     or nt["name"] in (name, "PDF Image Occlusion")):
+            ids.append(int(nt["id"]))
+    return ids
+
+
+def _report_reviews() -> None:
+    import datetime
     from . import telemetry
+
+    col = mw.col
+    if not col:
+        return
+    today = datetime.date.today()
+    yesterday = today - datetime.timedelta(days=1)
+    try:
+        with open(_marker_file("reviews_day")) as f:
+            last = datetime.date.fromisoformat(f.read().strip())
+    except (OSError, ValueError):
+        last = yesterday - datetime.timedelta(days=1)   # first run: yesterday only
+    day = max(last + datetime.timedelta(days=1), today - datetime.timedelta(days=7))
+    if day > yesterday:
+        return
+    try:
+        mids = _own_note_type_ids(col)
+        while day <= yesterday:
+            if mids:
+                start = datetime.datetime.combine(day, datetime.time())
+                lo = int(start.timestamp() * 1000)
+                hi = int((start + datetime.timedelta(days=1)).timestamp() * 1000)
+                q = ("SELECT count(), count(DISTINCT r.cid) FROM revlog r "
+                     "JOIN cards c ON c.id = r.cid JOIN notes n ON n.id = c.nid "
+                     f"WHERE n.mid IN ({','.join(str(m) for m in mids)}) "
+                     "AND r.id >= ? AND r.id < ? AND r.ease > 0")
+                reviews, cards = col.db.first(q, lo, hi) or (0, 0)
+                if reviews:
+                    telemetry.track("reviews_day", day=day.isoformat(),
+                                    reviews=int(reviews), cards=int(cards))
+            day += datetime.timedelta(days=1)
+    except Exception:       # noqa: BLE001 - statistics must never get in the way
+        return
+    try:
+        with open(_marker_file("reviews_day"), "w") as f:
+            f.write(yesterday.isoformat())
+    except OSError:
+        pass
+
+
+# ── While Anki is open ────────────────────────────────────────────────────────
+#
+# Every 15 minutes: cards waiting on the website. Every 3 hours: the update
+# check and the daily review count, so an Anki left open for days still gets
+# updates. Updates and web cards both wait for a quiet moment.
+
+_tick_timer = None
+_ticks = 0
+_TICK_MS = 15 * 60 * 1000
+
+
+def _tick() -> None:
+    global _ticks
+    from . import web_inbox
+    _ticks += 1
+    web_inbox.check("timer")
+    if _ticks % (_UPDATE_EVERY_S // (_TICK_MS // 1000)) == 0:
+        _check_for_update(force=True)
+        _report_reviews()
+
+
+def _at_quiet_moment() -> None:
+    """The window closed or the deck list came back: do what was waiting."""
+    from . import web_inbox
+    if not _quiet():
+        return
+    web_inbox.build_ready()
+    if _deferred_update is not None:
+        _after_hello(_deferred_update)
+
+
+def _on_state_did_change(new_state, _old_state) -> None:
+    if new_state in ("deckBrowser", "overview"):
+        QTimer.singleShot(0, _at_quiet_moment)
+
+
+def _on_profile_did_open() -> None:
+    from . import telemetry, web_inbox
+    global _tick_timer, _ticks, _last_update_check
+    import time
 
     _migrate_media()
     _maybe_offer_template_upgrade()
     telemetry.track("anki_open")
+    _last_update_check = time.time()
     telemetry.flush(on_reply=_after_hello)
     QTimer.singleShot(2500, _announce)
+    QTimer.singleShot(8000, lambda: web_inbox.check("open"))
+    QTimer.singleShot(20000, _report_reviews)
+    if _tick_timer is None:
+        _tick_timer = QTimer(mw)
+        _tick_timer.timeout.connect(_tick)
+    _ticks = 0
+    _tick_timer.start(_TICK_MS)
 
 
 def _on_profile_will_close() -> None:
-    from . import telemetry
+    from . import telemetry, web_inbox
+    global _deferred_update
+    if _tick_timer is not None:
+        _tick_timer.stop()
+    web_inbox.forget()
+    _deferred_update = None
     telemetry.track("anki_close")
     telemetry.save()
 
 
 gui_hooks.profile_did_open.append(_on_profile_did_open)
 gui_hooks.profile_will_close.append(_on_profile_will_close)
+gui_hooks.state_did_change.append(_on_state_did_change)
 
 
 # ── Editor toolbar button ─────────────────────────────────────────────────────

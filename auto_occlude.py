@@ -224,6 +224,47 @@ def call(path: str, body: Optional[dict] = None, token: Optional[str] = None,
         raise ServerError(0, f"Could not reach the PDF Occlusion server ({e}).")
 
 
+def download(path: str, dest: str, token: Optional[str] = None,
+             timeout: float = 120.0, max_bytes: int = 100 * 1024 * 1024) -> int:
+    """GET path into the file dest (written whole or not at all); returns its
+    size. Same headers as call()."""
+    req = urllib.request.Request(server() + path, method="GET")
+    req.add_header("user-agent", "pdf-occlusion-addon")
+    req.add_header("x-device", device_id())
+    req.add_header("x-addon-version", VERSION)
+    if token:
+        req.add_header("authorization", f"Bearer {token}")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    size = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res, open(tmp, "wb") as f:
+            while True:
+                chunk = res.read(1 << 16)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ServerError(413, "File too large")
+                f.write(chunk)
+        os.replace(tmp, dest)
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read() or b"{}")
+        except ValueError:
+            payload = {}
+        raise ServerError(e.code, payload.get("error") or f"Server error {e.code}", payload)
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise ServerError(0, f"Could not reach the PDF Occlusion server ({e}).")
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return size
+
+
 def in_background(fn, done):
     """Run fn() off the main thread; done(result, error) back on it."""
     def run():
