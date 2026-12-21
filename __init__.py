@@ -117,13 +117,13 @@ def _notetype_is_current(nt) -> bool:
 
 def _maybe_offer_template_upgrade() -> None:
     from aqt.utils import askUser
-    from .card_builder import ensure_note_type, is_own_note_type
+    from .card_builder import ensure_note_type, find_own_note_type, is_own_note_type
 
     if not mw.col:
         return
     cfg = _get_config()
     name = cfg.get("note_type_name", "PDF Occlusion")
-    nt = (mw.col.models.by_name(name)
+    nt = (find_own_note_type(mw.col, name)
           or mw.col.models.by_name("PDF Image Occlusion"))
     if nt is None:
         return  # no cards yet — ensure_note_type runs when the first is made
@@ -447,11 +447,18 @@ def _on_notes_will_be_deleted(col, ids: Sequence) -> None:
     note_type_name = cfg.get("note_type_name", "PDF Occlusion")
     # "PDF Image Occlusion" was the note type name before the add-on was
     # renamed — keep matching it so cleanup still works for older cards.
+    from .card_builder import find_own_note_type
     nt_ids = {
         nt["id"]
         for name in {note_type_name, "PDF Image Occlusion"}
         if (nt := col.models.by_name(name))
     }
+    try:    # ours under another name too (renamed by another add-on)
+        own = find_own_note_type(col, note_type_name)
+        if own:
+            nt_ids.add(own["id"])
+    except Exception:
+        pass
     if not nt_ids:
         return
 

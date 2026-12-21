@@ -407,9 +407,58 @@ def is_own_note_type(nt: NotetypeDict) -> bool:
     return all(f in names for f in BASE_FIELDS)
 
 
+def _carries_our_mark(nt: NotetypeDict) -> bool:
+    """Only this add-on's note type has the Slides/Notes PDF fields or the
+    pdfocc: buttons. is_own_note_type alone would also accept Image Occlusion
+    Enhanced's note type (same base fields), so a search by fields needs this."""
+    names = {f["name"] for f in nt["flds"]}
+    if all(f in names for f in DOC_FIELDS):
+        return True
+    return any(JS_PREFIX in (t.get("qfmt", "") + t.get("afmt", ""))
+               for t in nt.get("tmpls", []))
+
+
+def find_own_note_type(col: Collection, name: str = "PDF Occlusion") -> Optional[NotetypeDict]:
+    """Our note type: the one called `name` if it is ours, else ours under
+    another name.
+
+    Another add-on has renamed our note type (to "PDF Occlusion (legacy)")
+    and put its own under our name, which made every Create fail. Found by
+    its fields here, it is used where it is and never renamed back: the name
+    is the user's to change. With several, the one with the most notes wins.
+    """
+    mm = col.models
+    nt = mm.by_name(name)
+    if nt and is_own_note_type(nt):
+        return nt
+    best, best_n = None, -1
+    try:
+        entries = mm.all_names_and_ids()
+        cands = [mm.get(e.id) for e in entries]
+    except AttributeError:      # very old Anki
+        cands = mm.all()
+    for cand in cands:
+        if not cand or (nt and cand["id"] == nt["id"]):
+            continue
+        if not (is_own_note_type(cand) and _carries_our_mark(cand)):
+            continue
+        try:
+            n = mm.use_count(cand)
+        except Exception:
+            n = 0
+        if n > best_n:
+            best, best_n = cand, n
+    return best
+
+
 def ensure_note_type(col: Collection, name: str = "PDF Occlusion") -> NotetypeDict:
     mm = col.models
     nt = mm.by_name(name)
+    if not (nt and is_own_note_type(nt)):
+        # ours under another name (renamed by someone else): use it as it is
+        moved = find_own_note_type(col, name)
+        if moved is not None:
+            nt = moved
     if nt and not is_own_note_type(nt):
         raise NoteTypeConflict(
             f"This collection already has a note type called “{name}” that "
@@ -442,8 +491,9 @@ def ensure_note_type(col: Collection, name: str = "PDF Occlusion") -> NotetypeDi
             tmpl["qfmt"] = _front_tmpl(has_docs)
             tmpl["afmt"] = _back_tmpl(has_docs)
         mm.save(nt)
-        # adding fields invalidates the dict we hold — reload before use
-        nt = mm.by_name(name) or nt
+        # adding fields invalidates the dict we hold — reload before use (by
+        # id: by name could be someone else's note type, see above)
+        nt = mm.get(nt["id"]) or nt
         _migrate_field_format(col, nt)
         return nt
 
