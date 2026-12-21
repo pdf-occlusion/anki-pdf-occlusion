@@ -41,6 +41,7 @@ from .version import VERSION
 
 DEFAULT_SERVER = "https://pdf-occlusion-api.pdf-occlusion.workers.dev"
 SITE = "https://pdf-occlusion.com"
+ANKIWEB_PAGE = "https://ankiweb.net/shared/info/783821131"
 MAX_PIXELS = 1_150_000
 _ACCOUNT = os.path.join(os.path.dirname(__file__), "user_files", "account.json")
 
@@ -1331,8 +1332,13 @@ class AutoOccludeDialog(QDialog):
         m.addSeparator()
         m.addAction("Buy Credits", lambda: webbrowser.open(f"{SITE}/pricing/"))
         m.addAction("Account", lambda: webbrowser.open(f"{SITE}/account/"))
+        m.addAction("Leave a Review", self._review)
         m.addSeparator()
         m.addAction("Sign Out", self._sign)
+
+    def _review(self):
+        telemetry.track("leave_review")
+        webbrowser.open(ANKIWEB_PAGE)
 
     def _sign(self):
         if account().get("token"):
