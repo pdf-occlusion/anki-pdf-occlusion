@@ -296,12 +296,14 @@ def _after_hello(reply) -> None:
 
 
 # Bump to show the announcement again for something new.
-ANNOUNCEMENT = 3
+ANNOUNCEMENT = 4
 
 
 def _announce() -> None:
+    import webbrowser
     from aqt.qt import QMessageBox
     from . import telemetry
+    from .auto_occlude import ANKIWEB_PAGE, SITE
 
     if not mw.col or _seen_version("announcement") >= ANNOUNCEMENT:
         return
@@ -310,20 +312,27 @@ def _announce() -> None:
     box.setWindowTitle("PDF Occlusion")
     box.setText("PDF Occlusion Updated")
     box.setInformativeText(
-        "Auto is now Generate. It makes boxes, cards or a practice quiz from "
-        "your lecture, and your pages are now credits. Also new: Whole Slide "
-        "Review, and Slides and Notes buttons on the front of each card."
+        "New: PDF Occlusion Web (this is a beta feature for PDF Occlusion). "
+        "Make cards from your lectures on an iPad, a phone or any computer at "
+        "pdf-occlusion.com, and they come into Anki here.\n\n"
+        "If PDF Occlusion has helped you, please consider reviewing it on AnkiWeb."
     )
     from aqt.qt import QIcon
     box.setIconPixmap(QIcon(os.path.join(os.path.dirname(__file__), "logo.svg")).pixmap(56, 56))
-    open_btn = box.addButton("Open PDF Occlusion", QMessageBox.ButtonRole.AcceptRole)
+    review_btn = box.addButton("Leave a Review", QMessageBox.ButtonRole.AcceptRole)
+    web_btn = box.addButton("Open PDF Occlusion Web", QMessageBox.ButtonRole.ActionRole)
     box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
     telemetry.track("announcement_shown", n=ANNOUNCEMENT)
     box.exec()
-    opened = box.clickedButton() is open_btn
-    telemetry.track("announcement_choice", n=ANNOUNCEMENT, opened=opened)
-    if opened:
-        open_pdf_occlusion(origin="announcement")
+    clicked = box.clickedButton()
+    choice = "review" if clicked is review_btn else "web" if clicked is web_btn else "not_now"
+    telemetry.track("announcement_choice", n=ANNOUNCEMENT, choice=choice,
+                    opened=choice != "not_now")
+    if choice == "review":
+        telemetry.track("leave_review", origin="announcement")
+        webbrowser.open(ANKIWEB_PAGE)
+    elif choice == "web":
+        webbrowser.open(f"{SITE}/make/")
 
 
 # ── Studying, counted once a day ─────────────────────────────────────────────
