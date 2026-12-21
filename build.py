@@ -47,6 +47,7 @@ ADDON_FILES = [
     "whole_slide.py",
     "hover_explain.py",
     "telemetry.py",
+    "web_inbox.py",
     "version.py",
     "config.json",
     "config.md",
