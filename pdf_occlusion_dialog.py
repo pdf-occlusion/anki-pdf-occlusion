@@ -216,6 +216,7 @@ _ICONS = {
     "rail": '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/>',
     "prev": '<path d="M14.5 6.5L9 12l5.5 5.5"/>',
     "next": '<path d="M9.5 6.5L15 12l-5.5 5.5"/>',
+    "undo": '<path d="M8.5 5.5L4.5 9.5l4 4"/><path d="M5 9.5h9.5a5 5 0 0 1 0 10H11"/>',
     "cards": '<rect x="7.5" y="4.5" width="12" height="9" rx="1.6"/>'
              '<path d="M4.5 9v7.9c0 .9.7 1.6 1.6 1.6H15"/>',
 }

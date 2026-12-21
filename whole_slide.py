@@ -7,6 +7,15 @@ card and is scheduled exactly as if it had been answered in the reviewer
 covered, in a lighter grey, so they cannot give answers away, and can be peeked
 at without being graded.
 
+Left and Right (or the arrows in the foot) move between slides; a slide keeps
+its marks, so going back shows them, and boxes left unmarked stay due until
+the review comes round to them again. Undo (Ctrl+Z) takes back the last mark
+through Anki's own undo, on whichever slide it was. When every box is done
+the window shows a short finish instead of closing, so the last mark can
+still be undone. Dragging a rectangle over several boxes uncovers them all,
+and the next mark (button or key) goes to every one of them; Undo takes the
+group back as one.
+
 The box layout comes from the cards themselves: every card's front mask holds
 all the boxes on its slide, with its own region drawn in the highlight stroke.
 
@@ -22,10 +31,10 @@ import time
 from typing import Optional
 
 from aqt import mw
-from aqt.qt import (QAbstractButton, QColor, QDialog, QFont, QFrame, QGridLayout,
-                    QHBoxLayout, QLabel, QPainter, QPen, QPixmap, QPointF,
-                    QRectF, QShortcut, QKeySequence, QSize, Qt,
-                    QTimer, QVBoxLayout, QWidget)
+from aqt.qt import (QAbstractButton, QColor, QDialog, QFont, QFontMetrics, QFrame,
+                    QGridLayout, QHBoxLayout, QLabel, QPainter, QPen, QPixmap,
+                    QPointF, QRectF, QShortcut, QKeySequence, QSize, Qt,
+                    QTimer, QToolButton, QVBoxLayout, QWidget)
 
 _SHAPE = re.compile(r'<(rect|ellipse)\b([^>]*)/>')
 _ATTR = re.compile(r'([\w-]+)="([^"]*)"')
@@ -218,16 +227,25 @@ class _SlideView(QWidget):
     MOVE_S = 0.15
     PEEK_S = 0.12
     SLIDE_S = 0.22
+    DONE_S = 0.8
+    DRAG_PX = 4             # how far the pointer moves before a press becomes a drag
 
-    def __init__(self, parent, on_click):
+    def __init__(self, parent, on_click, on_band):
         super().__init__(parent)
         self.on_click = on_click
+        self.on_band = on_band
         self.pixmap: Optional[QPixmap] = None
         self.slide = None
+        self.finish: Optional[int] = None   # cards done, while the end is showing
         self.revealed: set = set()      # cids revealed
         self.graded: dict = {}          # cid -> ease
         self.peeked: set = set()        # indexes into slide["others"]
         self.current: Optional[int] = None
+        self._unringing: dict = {}      # cid -> the ease whose ring is fading
+        self._dir = 1
+        self.group: list = []           # region indexes picked together by a drag
+        self._press = None              # where the button went down
+        self._band: Optional[QRectF] = None
         self.c = _palette()
         self.anim = _Anim(self)
         self._gen = 0                   # bumps per slide, keys the cache
@@ -248,15 +266,20 @@ class _SlideView(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
     # --- state ------------------------------------------------------------
-    def set_slide(self, pixmap: QPixmap, slide: dict, animate: bool):
-        if animate and self.slide is not None and self.isVisible():
-            self._snap = self.grab()
-        else:
-            self._snap = None
-        self.anim.clear()
+    def set_slide(self, pixmap: QPixmap, slide: dict, direction: int = 0):
+        """Show a slide. direction 1 slides it in from the right, -1 from the
+        left, 0 cuts. Each slide keeps its own marks in its dict, so coming
+        back to one shows what was already revealed and graded on it."""
+        self._take_snap(direction)
+        self.finish = None
         self.pixmap, self.slide = pixmap, slide
-        self.revealed, self.graded, self.peeked = set(), {}, set()
-        self.current = 0 if slide["regions"] else None
+        self.revealed = slide.setdefault("revealed", set())
+        self.graded = slide.setdefault("graded", {})
+        self.peeked = slide.setdefault("peeked", set())
+        left = [i for i, r in enumerate(slide["regions"]) if r["cid"] not in self.graded]
+        self.current = left[0] if left else None
+        self.group = []
+        self._press = self._band = None
         self._cur_from = None
         self._hover = None
         self._gen += 1
@@ -264,10 +287,26 @@ class _SlideView(QWidget):
             self.anim.start("slide", self.SLIDE_S)
         self.update()
 
-    def set_current(self, i: Optional[int]):
-        if i == self.current:
+    def show_finish(self, cards: int):
+        """The end: a check that draws itself and how many cards were done."""
+        self._take_snap(1)
+        self.finish = cards
+        self._hover = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if self._snap is not None:
+            self.anim.start("slide", self.SLIDE_S)
+        self.anim.start("done", self.DONE_S)
+
+    def _take_snap(self, direction: int):
+        animate = direction != 0 and (self.slide is not None or self.finish is not None) and self.isVisible()
+        self._snap = self.grab() if animate else None
+        self._dir = direction or 1
+        self.anim.clear()
+
+    def set_current(self, i: Optional[int], force: bool = False):
+        if i == self.current and not force:
             return
-        old = self._region_rects(self.current)
+        old = self._region_rects(self.current) if i != self.current else []
         self._cur_from = old[0] if len(old) == 1 else None
         self.current = i
         self.anim.start("move", self.MOVE_S)
@@ -280,6 +319,17 @@ class _SlideView(QWidget):
     def grade(self, cid, ease: int):
         self.graded[cid] = ease
         self.anim.start(("ring", cid), self.RING_S)
+
+    def ungrade(self, cid):
+        """Undo a mark: its ring widens and fades, the box stays revealed."""
+        ease = self.graded.pop(cid, None)
+        if ease:
+            self._unringing[cid] = ease
+            self.anim.start(("unring", cid), self.RING_S)
+
+    def set_group(self, indexes: list):
+        self.group = list(indexes)
+        self.update()
 
     def show_all(self, on: bool):
         """Uncover every box on the slide (due ones as revealed, the rest
@@ -334,7 +384,7 @@ class _SlideView(QWidget):
         return [self._to_screen(r, f) for r in self.slide["regions"][i]["rects"]]
 
     def _hit(self, pos):
-        if not self.slide or self.pixmap is None:
+        if not self.slide or self.pixmap is None or self.finish is not None:
             return None
         f = self._frame()
         for i, reg in enumerate(self.slide["regions"]):
@@ -382,28 +432,82 @@ class _SlideView(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         c = self.c
-        if not self.pixmap or not self.slide:
+        if self.finish is None and (not self.pixmap or not self.slide):
             p.fillRect(self.rect(), c["q_stage"])
             p.end()
             return
-        base = self._base_pixmap()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         snap = self._snap if self.anim.running("slide") else None
         if snap is None:
             self._snap = None
-            p.drawPixmap(0, 0, base)
-            self._paint_boxes(p)
+            self._paint_page(p)
         else:
-            # the old slide fades out drifting left, the new one fades in from the right
+            # the old page fades out drifting back, the new one fades in from
+            # the side it is coming from (right going forward, left going back)
             e = _out(self.anim.t("slide"))
+            d = self._dir
             p.fillRect(self.rect(), c["q_stage"])
             p.setOpacity(1 - e)
-            p.drawPixmap(QPointF(-14 * e, 0), snap)
+            p.drawPixmap(QPointF(-14 * e * d, 0), snap)
             p.setOpacity(e)
-            p.translate(22 * (1 - e), 0)
-            p.drawPixmap(0, 0, base)
-            self._paint_boxes(p)
+            p.translate(22 * (1 - e) * d, 0)
+            self._paint_page(p)
         p.end()
+
+    def _paint_page(self, p: QPainter):
+        if self.finish is not None:
+            p.fillRect(self.rect(), self.c["q_stage"])
+            self._paint_finish(p)
+            return
+        p.drawPixmap(0, 0, self._base_pixmap())
+        self._paint_boxes(p)
+        if self._band is not None:
+            # the drag rectangle, in the main window's selection colours
+            accent = self.c["q_accent"]
+            p.setPen(QPen(_alpha(accent, 0.85), 1))
+            p.setBrush(_alpha(accent, 0.12))
+            p.drawRect(self._band)
+
+    def _paint_finish(self, p: QPainter):
+        """A circle that draws itself round, then a check inside it, then the
+        words fading up underneath."""
+        c, t = self.c, self.anim.t("done")
+        centre = QPointF(self.width() / 2, self.height() / 2 - 26)
+        r = 24.0
+        ring = _out(t / 0.5)
+        pen = QPen(c["q_accent"], 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                   Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if ring > 0:
+            p.drawArc(QRectF(centre.x() - r, centre.y() - r, 2 * r, 2 * r), 90 * 16, int(-360 * 16 * ring))
+        check = _out((t - 0.35) / 0.4)
+        if check > 0:
+            a = centre + QPointF(-10, 1)
+            b = centre + QPointF(-3, 8)
+            d = centre + QPointF(11, -7)
+            first = min(1.0, check / 0.4)
+            p.drawLine(a, QPointF(_lerp(a.x(), b.x(), first), _lerp(a.y(), b.y(), first)))
+            if check > 0.4:
+                s = (check - 0.4) / 0.6
+                p.drawLine(b, QPointF(_lerp(b.x(), d.x(), s), _lerp(b.y(), d.y(), s)))
+        words = _out((t - 0.45) / 0.55)
+        if words > 0:
+            p.setOpacity(p.opacity() * words)
+            f = QFont(self.font())
+            f.setPixelSize(17)
+            f.setWeight(QFont.Weight.DemiBold)
+            p.setFont(f)
+            p.setPen(QColor(c["text"]))
+            y = centre.y() + r + 18 + 6 * (1 - words)
+            p.drawText(QRectF(0, y, self.width(), 24), int(Qt.AlignmentFlag.AlignCenter), "All Done")
+            f.setPixelSize(13)
+            f.setWeight(QFont.Weight.Normal)
+            p.setFont(f)
+            p.setPen(c["q_sub"])
+            n = self.finish
+            p.drawText(QRectF(0, y + 24, self.width(), 20), int(Qt.AlignmentFlag.AlignCenter),
+                       f"{n} card{'s' if n != 1 else ''}")
 
     def _paint_boxes(self, p: QPainter):
         c, A = self.c, self.anim
@@ -450,6 +554,18 @@ class _SlideView(QWidget):
                     s = 1 - 0.08 * e
                     w, h = q.width() * s, q.height() * s
                     p.drawRect(QRectF(q.center().x() - w / 2, q.center().y() - h / 2, w, h))
+            gone = self._unringing.get(cid)
+            if gone and A.running(("unring", cid)):
+                # an undone mark: its ring widens a little and fades away
+                e = _out(A.t(("unring", cid)))
+                col = c[{1: "q_again", 2: "q_hard", 3: "q_good", 4: "q_easy"}.get(gone, "q_good")]
+                off = 3 + 6 * e
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(_alpha(col, 0.9 * (1 - e)), 2))
+                for q in rects:
+                    p.drawRoundedRect(q.adjusted(-off, -off, off, off), 4, 4)
+            elif gone:
+                self._unringing.pop(cid, None)
             ease = self.graded.get(cid)
             if ease:
                 # a soft ring settles round the answer, green for right, red for wrong
@@ -464,6 +580,12 @@ class _SlideView(QWidget):
                     p.setPen(QPen(_alpha(col, 0.9 * e), 2))
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRoundedRect(rr, 4, 4)
+            elif i in self.group and cid != cur_cid:
+                # picked with the others in a drag: marked together, ringed alike
+                p.setPen(QPen(c["q_accent"], 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                for q in rects:
+                    p.drawRoundedRect(q.adjusted(-3, -3, 3, 3), 4, 4)
             elif cid != cur_cid:
                 # revealed but not marked yet: a quiet accent ring until it is
                 p.setPen(QPen(_alpha(c["q_accent"], 0.4), 1.5))
@@ -489,10 +611,25 @@ class _SlideView(QWidget):
 
     # --- input ------------------------------------------------------------
     def mousePressEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton:
+        if e.button() != Qt.MouseButton.LeftButton or self.finish is not None or not self.slide:
             return
-        pos = e.position() if hasattr(e, "position") else e.pos()
-        hit = self._hit(pos)
+        self._press = e.position() if hasattr(e, "position") else QPointF(e.pos())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or self._press is None:
+            return
+        pos = e.position() if hasattr(e, "position") else QPointF(e.pos())
+        press, band = self._press, self._band
+        self._press = self._band = None
+        if band is not None:
+            # every box the rectangle touches, in reading order
+            f = self._frame()
+            picked = [i for i, reg in enumerate(self.slide["regions"])
+                      if any(band.intersects(self._to_screen(r, f)) for r in reg["rects"])]
+            self.update()
+            self.on_band(picked)
+            return
+        hit = self._hit(press)
         if hit is None:
             return
         kind, i = hit
@@ -502,7 +639,13 @@ class _SlideView(QWidget):
             self.toggle_peek(i)
 
     def mouseMoveEvent(self, e):
-        pos = e.position() if hasattr(e, "position") else e.pos()
+        pos = e.position() if hasattr(e, "position") else QPointF(e.pos())
+        if self._press is not None:
+            d = pos - self._press
+            if self._band is not None or abs(d.x()) + abs(d.y()) > self.DRAG_PX:
+                self._band = QRectF(self._press, pos).normalized()
+                self.update()
+                return
         hit = self._hit(pos)
         if hit and hit[0] == "r" and self.slide["regions"][hit[1]]["cid"] in self.graded:
             hit = None      # nothing left to do on a marked box
@@ -647,7 +790,13 @@ class SlideReview(QDialog):
         self.done_n = 0
         self.index = -1
         self.cards: dict = {}
+        self.history: list = []         # (slide index, [cids], [undo labels]), newest last
+        self.finished = False
         self._advancing = False
+        self._advance = QTimer(self)
+        self._advance.setSingleShot(True)
+        self._advance.setInterval(self.ADVANCE_MS)
+        self._advance.timeout.connect(self._next_unfinished)
         c = self.c = _palette()
         self.setStyleSheet(
             f"QDialog#slideReview {{ background:{c['stage']}; }}"
@@ -657,9 +806,13 @@ class SlideReview(QDialog):
             f" border:1px solid {c['btn_line']}; border-radius:7px; padding:5px 14px;"
             f" font-weight:600; }}"
             f"QPushButton#showAll:hover {{ background:{c['btn_hover']}; }}"
-            f"QPushButton#showAll:checked {{ background:{c['seg']}; }}")
+            f"QPushButton#showAll:checked {{ background:{c['seg']}; }}"
+            f"QPushButton#showAll:disabled {{ background:{c['off_bg']}; color:{c['off_fg']};"
+            f" border-color:{c['off_bg']}; }}"
+            f"QToolButton#barBtn {{ border:none; background:transparent; border-radius:6px; padding:0; }}"
+            f"QToolButton#barBtn:hover, QToolButton#barBtn:pressed {{ background:{c['hover']}; }}")
 
-        self.view = _SlideView(self, self._reveal)
+        self.view = _SlideView(self, self._reveal, self._pick)
         self.grade_btns = {}
         for ease, kind in ((1, "again"), (2, "hard"), (3, "good"), (4, "easy")):
             b = _GradeButton(kind, c)
@@ -676,7 +829,10 @@ class SlideReview(QDialog):
             srow.addWidget(self.grade_btns[ease])
         self.count = QLabel()
         self.count.setObjectName("count")
-        self.count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f = QFont(self.count.font())
+        f.setPixelSize(13)
+        self.count.setFixedWidth(QFontMetrics(f).horizontalAdvance("100 of 100") + 12)
 
         from aqt.qt import QPushButton
         self.show_btn = QPushButton("Show All")
@@ -685,14 +841,41 @@ class SlideReview(QDialog):
         self.show_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.show_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.show_btn.toggled.connect(self._show_all)
+
+        def bar_btn(icon, name, slot, size=26, icon_px=16):
+            b = QToolButton()
+            b.setObjectName("barBtn")
+            b.setAccessibleName(name)
+            b.setIcon(_icon(icon, c, icon_px))
+            b.setIconSize(QSize(icon_px, icon_px))
+            b.setFixedSize(size, size)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(slot)
+            return b
+
+        self.undo_btn = bar_btn("undo", "Undo", self._undo, 30, 18)
+        self.prev_btn = bar_btn("prev", "Previous Slide", lambda: self._step(-1))
+        self.next_btn = bar_btn("next", "Next Slide", lambda: self._step(1))
+
+        left = QHBoxLayout()
+        left.setSpacing(6)
+        left.addWidget(self.show_btn)
+        left.addWidget(self.undo_btn)
+        pager = QHBoxLayout()
+        pager.setSpacing(2)
+        pager.addWidget(self.prev_btn)
+        pager.addWidget(self.count)
+        pager.addWidget(self.next_btn)
+
         self.bar = _Bar(c, self)
         grid = QGridLayout(self.bar)
-        grid.setContentsMargins(18, 2, 18, 0)
+        grid.setContentsMargins(18, 2, 14, 0)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(2, 1)
-        grid.addWidget(self.show_btn, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        grid.addLayout(left, 0, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         grid.addWidget(seg, 0, 1, Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(self.count, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        grid.addLayout(pager, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -702,39 +885,93 @@ class SlideReview(QDialog):
         QShortcut(QKeySequence("Space"), self, activated=self._space)
         for ease in (1, 2, 3, 4):
             QShortcut(QKeySequence(str(ease)), self, activated=lambda e=ease: self._grade(e, key=True))
+        QShortcut(QKeySequence("Left"), self, activated=lambda: self._step(-1))
+        QShortcut(QKeySequence("Right"), self, activated=lambda: self._step(1))
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self, activated=self._undo)
+        for k in ("Return", "Enter"):
+            QShortcut(QKeySequence(k), self, activated=lambda: self.finished and self.accept())
+
+        from . import hover_explain
+        from .pdf_occlusion_dialog import _colors
+        hover_explain.install_all(self, (("show_btn", "show_all"), ("undo_btn", "undo"),
+                                         ("prev_btn", "prev"), ("next_btn", "next")),
+                                  _colors, above=True)
         self.resize(1200, 780)
-        self._next_slide()
+        if self.slides:
+            self._open(0, 0)
+        else:
+            self._finish()
 
     # --- flow -----------------------------------------------------------
-    def _next_slide(self):
+    def _open(self, index: int, direction: int):
+        """Show slide index; direction 1 slides it in from the right, -1 from
+        the left, 0 cuts."""
+        self._advance.stop()
         self._advancing = False
-        if getattr(self, "show_btn", None) is not None and self.show_btn.isChecked():
-            self.show_btn.blockSignals(True)
-            self.show_btn.setChecked(False)
-            self.show_btn.setText("Show All")
-            self.show_btn.blockSignals(False)
-        self.index += 1
-        if self.index >= len(self.slides):
-            self.accept()
-            return
-        s = self.slides[self.index]
+        self.finished = False
+        self.index = index
+        s = self.slides[index]
         path = os.path.join(self.col.media.dir(), s["image"])
         pm = QPixmap(path)
         if not s["W"]:
             s["W"], s["H"] = pm.width(), pm.height()
-        self.view.set_slide(pm, s, animate=self.index > 0)
+        self.view.set_slide(pm, s, direction)
+        self.show_btn.blockSignals(True)
+        self.show_btn.setChecked(bool(s.get("shown")))
+        self.show_btn.setText("Hide All" if s.get("shown") else "Show All")
+        self.show_btn.blockSignals(False)
         self.cards = {}
         for reg in s["regions"]:
+            if reg["cid"] in self.view.graded:
+                continue
             c = self.col.get_card(reg["cid"])
             c.start_timer()
             self.cards[reg["cid"]] = c
-        self.count.setText(f"{self.index + 1} of {len(self.slides)}")
-        self.bar.set_progress(self.done_n / self.total, animate=self.index > 0)
+        self.count.setText(f"{index + 1} of {len(self.slides)}")
+        self.bar.set_progress(self.done_n / self.total, animate=direction != 0)
         self._sync()
 
-    def _show_all(self, on: bool):
-        if self._advancing:
+    def _left(self, s: dict) -> list:
+        graded = s.get("graded", {})
+        return [r for r in s["regions"] if r["cid"] not in graded]
+
+    def _next_unfinished(self):
+        """After a slide is done: the next slide with boxes still to do, going
+        round from here, or the end when there are none."""
+        n = len(self.slides)
+        for step in range(1, n + 1):
+            j = (self.index + step) % n
+            if self._left(self.slides[j]):
+                self._open(j, 1 if j > self.index else -1)
+                return
+        self._finish()
+
+    def _finish(self):
+        self._advance.stop()
+        self._advancing = False
+        self.finished = True
+        self.view.show_finish(self.done_n)
+        self.bar.set_progress(self.done_n / self.total)
+        self.count.setText("")
+        self._sync()
+
+    def _step(self, d: int):
+        """Previous or next slide. Moving on leaves the boxes not marked yet
+        due, to come back to; past the last slide is the end once all are done."""
+        if self.finished:
+            if d < 0 and self.slides:
+                self._open(self.index, -1)
             return
+        j = self.index + d
+        if 0 <= j < len(self.slides):
+            self._open(j, d)
+        elif j == len(self.slides) and not any(self._left(s) for s in self.slides):
+            self._finish()
+
+    def _show_all(self, on: bool):
+        if self._advancing or self.finished:
+            return
+        self.view.slide["shown"] = on
         self.show_btn.setText("Hide All" if on else "Show All")
         self.view.show_all(on)
         regions = self.view.slide["regions"] if self.view.slide else []
@@ -747,52 +984,135 @@ class SlideReview(QDialog):
         reg = self.view.slide["regions"][i]
         if reg["cid"] in self.view.graded or self._advancing:
             return
+        self.view.set_group([])
         self.view.set_current(i)
         self.view.reveal(reg["cid"])
         self._sync()
 
-    def _space(self):
-        """Reveal the current box; a second press marks it right."""
-        if self.view.current is None or self._advancing:
+    def _pick(self, indexes: list):
+        """A drag over several boxes: uncover them all, to be marked as one."""
+        if self._advancing or self.finished:
             return
-        cid = self.view.slide["regions"][self.view.current]["cid"]
-        if cid in self.view.revealed:
+        graded = self.view.graded
+        regions = self.view.slide["regions"]
+        picked = [i for i in indexes if regions[i]["cid"] not in graded]
+        if not picked:
+            return
+        for i in picked:
+            self.view.reveal(regions[i]["cid"])
+        self.view.set_group(picked if len(picked) > 1 else [])
+        self.view.set_current(picked[0])
+        self._sync()
+
+    def _targets(self) -> list:
+        """The region indexes the next mark applies to: the dragged group, or
+        the current box alone. Empty while there is nothing to mark."""
+        i = self.view.current
+        if self.finished or i is None or self._advancing:
+            return []
+        regions = self.view.slide["regions"]
+        out = self.view.group or [i]
+        ready = all(regions[k]["cid"] in self.view.revealed and regions[k]["cid"] not in self.view.graded
+                    for k in out)
+        return out if ready else []
+
+    def _space(self):
+        """Reveal the current box; a second press marks it (or the dragged
+        group) right."""
+        if self.finished or self.view.current is None or self._advancing:
+            return
+        if self._targets():
             self._grade(3, key=True)
         else:
             self._reveal(self.view.current)
 
     def _grade(self, ease: int, key: bool = False):
-        i = self.view.current
-        if i is None or self._advancing:
+        targets = self._targets()
+        if not targets:
             return
-        reg = self.view.slide["regions"][i]
-        cid = reg["cid"]
-        if cid not in self.view.revealed or cid in self.view.graded:
-            return
-        answer_card(self.col, self.cards[cid], ease)
+        regions = self.view.slide["regions"]
+        cids, labels = [], []
+        for k in targets:
+            cid = regions[k]["cid"]
+            answer_card(self.col, self.cards[cid], ease)
+            try:
+                labels.append(self.col.undo_status().undo)
+            except Exception:   # noqa: BLE001 - no undo on this Anki: grades just can't be taken back
+                labels.append("")
+            cids.append(cid)
+            self.view.grade(cid, ease)
+        self.history.append((self.index, cids, labels))
         if key:
             self.grade_btns[ease].flash()
-        self.view.grade(cid, ease)
-        self.done_n += 1
+        self.view.set_group([])
+        self.done_n += len(cids)
         self.bar.set_progress(self.done_n / self.total)
-        regions = self.view.slide["regions"]
         left = [k for k, r in enumerate(regions) if r["cid"] not in self.view.graded]
-        # the next box after this one in reading order, wrapping round
-        nxt = next((k for k in left if k > i), left[0] if left else None)
+        # the next box after the last one marked, in reading order, wrapping round
+        last = max(targets)
+        nxt = next((k for k in left if k > last), left[0] if left else None)
         self.view.set_current(nxt)
         self._sync()
         if not left:
             self._advancing = True
-            QTimer.singleShot(self.ADVANCE_MS, self._next_slide)
+            self._advance.start()
+
+    def _undo(self):
+        """Take back the last mark (a whole dragged group at once), on
+        whichever slide it was: the cards go back to how they were, and their
+        boxes wait, revealed, for a new mark."""
+        if not self.history:
+            return
+        idx, cids, labels = self.history[-1]
+        try:
+            ok = all(labels) and self.col.undo_status().undo == labels[-1]
+        except Exception:   # noqa: BLE001
+            ok = False
+        if not ok:
+            # something else changed the collection since; leave it alone
+            self.history.clear()
+            self._sync()
+            return
+        self.history.pop()
+        if self.finished or idx != self.index:
+            self._open(idx, -1 if (self.finished or idx < self.index) else 1)
+        else:
+            self._advance.stop()
+            self._advancing = False
+        undone = []
+        for cid, label in zip(reversed(cids), reversed(labels)):
+            try:
+                if self.col.undo_status().undo != label:
+                    break
+            except Exception:   # noqa: BLE001
+                break
+            self.col.undo()
+            card = self.col.get_card(cid)
+            card.start_timer()
+            self.cards[cid] = card
+            self.view.ungrade(cid)
+            undone.append(cid)
+        regions = self.view.slide["regions"]
+        back = sorted(k for k, r in enumerate(regions) if r["cid"] in undone)
+        self.view.set_group(back if len(back) > 1 else [])
+        if back:
+            self.view.set_current(back[0], force=True)
+        self.done_n -= len(undone)
+        self.bar.set_progress(self.done_n / self.total)
+        self._sync()
 
     def _sync(self):
         i = self.view.current
         regions = self.view.slide["regions"] if self.view.slide else []
-        open_ = (i is not None and not self._advancing
-                 and regions[i]["cid"] in self.view.revealed
-                 and regions[i]["cid"] not in self.view.graded)
+        open_ = bool(self._targets())
         for b in self.grade_btns.values():
             b.setEnabled(open_)
+        self.undo_btn.setEnabled(bool(self.history))
+        self.show_btn.setEnabled(not self.finished)
+        n = len(self.slides)
+        self.prev_btn.setEnabled(self.finished or self.index > 0)
+        self.next_btn.setEnabled(not self.finished and (
+            self.index < n - 1 or not any(self._left(s) for s in self.slides)))
         self.view.update()
 
     def done(self, r):
@@ -801,6 +1121,11 @@ class SlideReview(QDialog):
         except Exception:   # noqa: BLE001
             pass
         super().done(r)
+
+
+def _icon(name: str, c: dict, size: int):
+    from .pdf_occlusion_dialog import _icon as icon
+    return icon(name, c, size)
 
 
 def answer_card(col, card, ease: int) -> None:

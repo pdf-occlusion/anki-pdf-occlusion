@@ -713,6 +713,60 @@ def _mode(hide_all: bool):
     return paint
 
 
+def _ring(p: QPainter, r: QRectF, col: QColor, alpha: float, off: float = 2.5):
+    if alpha <= 0:
+        return
+    _rrect(p, r.adjusted(-off, -off, off, off), 3, None, _a(col, alpha), 1.4)
+
+
+def _undo_glyph(p: QPainter, at: QPointF, col: QColor, alpha: float):
+    """A small curved arrow turning back, as on the Undo button."""
+    if alpha <= 0:
+        return
+    pen = QPen(_a(col, alpha), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+               Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    path = QPainterPath(QPointF(at.x() - 5, at.y() - 2))
+    path.lineTo(at.x() + 2, at.y() - 2)
+    path.arcTo(QRectF(at.x() - 1, at.y() - 2, 8, 8), 90, -180)
+    path.lineTo(at.x() - 1, at.y() + 6)
+    p.drawPath(path)
+    p.drawPolyline(QPolygonF([QPointF(at.x() - 2, at.y() - 5), QPointF(at.x() - 5, at.y() - 2),
+                              QPointF(at.x() - 2, at.y() + 1)]))
+
+
+def _paint_undo(p, art, t, k):
+    """A box marked right loses its green ring and waits to be marked again."""
+    s = _slide_rect(art)
+    _slide(p, s, k)
+    _content(p, s, k)
+    _box(p, _u(s, *_BOXES[0]), k)
+    _box(p, _u(s, *_BOXES[2]), k)
+    r = _u(s, *_BOXES[1])
+    good = QColor(61, 139, 90)
+    gone = _io(_ph(t, .36, .54))
+    reset = _ph(t, .86, .98)
+    if t < .86:
+        _ring(p, r, good, .9 * (1 - gone), 2.5 + 4 * gone)
+    else:
+        _ring(p, r, good, .9 * reset)
+    _ring(p, r, k.accent, _out(_ph(t, .52, .66)) * (1 - reset))
+    glyph = _ph(t, .14, .26) * (1 - _ph(t, .52, .64))
+    _undo_glyph(p, QPointF(art.right() - 16, art.top() + 14), k.sub, glyph)
+
+
+def _paint_show_all(p, art, t, k):
+    """Every box on the slide lifts at once, then covers again."""
+    s = _slide_rect(art)
+    _slide(p, s, k)
+    _content(p, s, k)
+    down = _io(_ph(t, .72, .92))
+    for i, b in enumerate(_BOXES):
+        m = _io(_ph(t, .18 + i * .05, .40 + i * .05)) * (1 - down)
+        _box(p, _scaled(_u(s, *b), 1 - .08 * m), k, 1 - m)
+
+
 PAINTERS = {
     "mode_ao": _mode(True),
     "mode_oa": _mode(False),
@@ -729,6 +783,8 @@ PAINTERS = {
     "zoom": _paint_zoom,
     "auto": _paint_auto,
     "create": _paint_create,
+    "undo": _paint_undo,
+    "show_all": _paint_show_all,
 }
 
 # name, shortcut (portable text, shown in the platform's own notation)
@@ -748,6 +804,8 @@ LABELS = {
     "zoom": ("Zoom", "Ctrl+= Ctrl+-"),
     "auto": ("Generate", ""),
     "create": ("Create Cards", ""),
+    "undo": ("Undo", "Ctrl+Z"),
+    "show_all": ("Show All", ""),
 }
 
 # Keys whose widget tooltip says something live (the card counts on Create),
@@ -755,7 +813,7 @@ LABELS = {
 _LIVE_TIP = {"create"}
 
 _PERIOD = {"auto": 4.5, "mode_ao": 3.6, "mode_oa": 3.6, "text": 3.8, "create": 3.0, "zoom": 2.8, "slides": 3.0,
-           "prev": 3.0, "next": 3.0}
+           "prev": 3.0, "next": 3.0, "undo": 3.2, "show_all": 3.0}
 
 
 def _shortcut_text(keys: str) -> str:
@@ -808,7 +866,8 @@ class _Card(QWidget):
         extra.setPixelSize(11)
         return name, keys, extra
 
-    def present(self, widget: QWidget, key: str, colors_fn, extra: str = ""):
+    def present(self, widget: QWidget, key: str, colors_fn, extra: str = "",
+                above: bool = False):
         self.target = widget
         self._key = key
         self._colors = colors_fn
@@ -818,23 +877,29 @@ class _Card(QWidget):
         h = self.PAD + self.ART_H + 8 + 15 + (14 if extra else 0) + self.PAD - 2
         w = self.PAD * 2 + self.ART_W
         self.setFixedSize(w + 2 * self.M, h + 2 * self.M)
-        self._place(widget)
+        self._place(widget, above)
         self._t0 = self._shown = time.monotonic()
         self.show()
         self.raise_()
         self._timer.start()
         self.update()
 
-    def _place(self, widget: QWidget):
+    def _place(self, widget: QWidget, above: bool = False):
+        """Below the control, or above it for controls along a window's foot;
+        flipped when that side would run off the screen."""
         W, H, M = self.width(), self.height(), self.M
         below = widget.mapToGlobal(QPoint(widget.width() // 2, widget.height()))
         x = below.x() - W // 2
-        y = below.y() + 6 - M
+        y_below = below.y() + 6 - M
+        y_above = widget.mapToGlobal(QPoint(0, 0)).y() - 6 - H + M
+        y = y_above if above else y_below
         screen = widget.screen()
         if screen is not None:
             area = screen.availableGeometry()
-            if y + H - M > area.bottom():
-                y = widget.mapToGlobal(QPoint(0, 0)).y() - 6 - H + M
+            if above and y + M < area.top():
+                y = y_below
+            elif not above and y + H - M > area.bottom():
+                y = y_above
             x = max(area.left() + 4 - M, min(x, area.right() - 4 - W + M))
         self.move(x, y)
 
@@ -916,7 +981,7 @@ class _Hover(QObject):
 
     def __init__(self):
         super().__init__(QApplication.instance())
-        self._keys: dict = {}          # id(widget) -> (key, colors_fn)
+        self._keys: dict = {}          # id(widget) -> (key, colors_fn, above)
         self._card: Optional[_Card] = None
         self._pending: Optional[QWidget] = None
         self._last_hide = 0.0
@@ -924,8 +989,8 @@ class _Hover(QObject):
         self._delay.setSingleShot(True)
         self._delay.timeout.connect(self._show_pending)
 
-    def add(self, widget: QWidget, key: str, colors_fn):
-        self._keys[id(widget)] = (key, colors_fn)
+    def add(self, widget: QWidget, key: str, colors_fn, above: bool = False):
+        self._keys[id(widget)] = (key, colors_fn, above)
         widget.installEventFilter(self)
         widget.destroyed.connect(lambda *_, i=id(widget): self._keys.pop(i, None))
 
@@ -970,7 +1035,7 @@ class _Hover(QObject):
         entry = self._keys.get(id(w))
         if entry is None:
             return
-        key, colors_fn = entry
+        key, colors_fn, above = entry
         win = w.window()
         if self._card is None or not _alive(self._card) or self._card.parent() is not win:
             if self._card is not None and _alive(self._card):
@@ -978,7 +1043,7 @@ class _Hover(QObject):
                 self._card.deleteLater()
             self._card = _Card(win)
         extra = (w.toolTip() or "") if key in _LIVE_TIP else ""
-        self._card.present(w, key, colors_fn, extra)
+        self._card.present(w, key, colors_fn, extra, above)
         _note_seen(key)
 
 
@@ -1019,15 +1084,17 @@ def hover() -> _Hover:
     return _HOVER
 
 
-def install(widget: QWidget, key: str, colors_fn: Callable[[], dict]):
-    """Explain widget with the animation for key when it is hovered."""
+def install(widget: QWidget, key: str, colors_fn: Callable[[], dict],
+            above: bool = False):
+    """Explain widget with the animation for key when it is hovered; above
+    puts the card over the control instead of under it."""
     if key in PAINTERS:
-        hover().add(widget, key, colors_fn)
+        hover().add(widget, key, colors_fn, above)
 
 
-def install_all(owner, pairs, colors_fn: Callable[[], dict]):
+def install_all(owner, pairs, colors_fn: Callable[[], dict], above: bool = False):
     """install() for each (attribute name, key) on owner; missing ones skip."""
     for attr, key in pairs:
         w = getattr(owner, attr, None)
         if isinstance(w, QWidget):
-            install(w, key, colors_fn)
+            install(w, key, colors_fn, above)

@@ -271,9 +271,10 @@ class ClozeComposer(QWidget):
         self._text.setMinimumHeight(120)
         root.addWidget(self._text, stretch=1)
 
-        # no hint text in the panel (shortcuts are in the README); the empty label keeps the row's layout
-        hint = QLabel("")
+        # the one shortcut nobody finds on their own: how to make the cloze
+        hint = QLabel(f"Select text, then <b>{_native('Ctrl+Shift+C')}</b>")
         hint.setObjectName("clozeHint")
+        hint.setTextFormat(Qt.TextFormat.RichText)
         # The button sits on the hint's line rather than getting a row of its
         # own: it belongs to the editor above, and the panel has no height to
         # spare before the Add button starts crowding Create All Cards.
