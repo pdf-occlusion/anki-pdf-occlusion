@@ -265,6 +265,8 @@ def _build(deck: dict, paths: dict) -> dict:
     did = deck["id"]
     scale = float(deck.get("render_scale") or 2.0)
     boxes = _clean_boxes(deck.get("boxes"))
+    modes = {str(k): v for k, v in (deck.get("page_modes") or {}).items()
+             if v in ("ao", "oa") and str(k) in boxes}
     title = str(deck.get("title") or "").strip()[:200]
     deck_name = (str(deck.get("deck") or "").strip() or title or "PDF Occlusion")[:200]
     slides, notes = paths["slides"], paths.get("notes") or ""
@@ -307,7 +309,7 @@ def _build(deck: dict, paths: dict) -> dict:
             slides_pdf=links.get(slides, slides),
             notes_pdf=links.get(notes, notes) if notes else "",
             default_mode=cfg.get("occlusion_mode", "ao"),
-            page_modes={},
+            page_modes=modes,
             on_progress=on_progress,
         )
         note_map, image_map = res["note_map"], res["image_map"]
@@ -333,7 +335,7 @@ def _build(deck: dict, paths: dict) -> dict:
         "lecture": title,
         "notes_pdf": notes,
         "boxes": boxes,
-        "page_modes": {},
+        "page_modes": modes,
         "annotations": {},
         "note_map": note_map,
         "image_map": image_map,
