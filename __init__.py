@@ -313,8 +313,8 @@ def _announce() -> None:
     box.setText("PDF Occlusion Updated")
     box.setInformativeText(
         "New: PDF Occlusion Web (this is a beta feature for PDF Occlusion). "
-        "Make cards from your lectures on an iPad, a phone or any computer at "
-        "pdf-occlusion.com, and they come into Anki here.\n\n"
+        "Make cards on a tablet, a phone or any computer at pdf-occlusion.com, "
+        "and they show up here in Anki.\n\n"
         "If PDF Occlusion has helped you, please consider reviewing it on AnkiWeb."
     )
     from aqt.qt import QIcon
