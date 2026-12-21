@@ -242,6 +242,23 @@ def draw_annotation(p: QPainter, a: dict, r: QRect, zoom: float = 1.0):
     p.restore()
 
 
+def with_annotations(img: QImage, annots: list) -> QImage:
+    """The slide as it actually looks: its own pixels plus any text written
+    onto it. This, not the raw render, is what gets occluded, recognised and
+    written onto cards, by the PDF Occlusion window and by decks made on the
+    website (web_inbox) alike. `img` itself is left as it is."""
+    if not annots:
+        return img
+    out = QImage(img)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    for a in annots:
+        draw_annotation(p, a, annotation_rect(a))
+    p.end()
+    return out
+
+
 def _group_color(gid: int, selected: bool, alpha: int = 160) -> QColor:
     r, g, b = _GROUP_PALETTE[gid % len(_GROUP_PALETTE)]
     if selected:

@@ -5,8 +5,10 @@ server as a "web deck". When this computer is signed in, the add-on asks for
 waiting decks shortly after the profile opens, every 15 minutes, and when the
 PDF Occlusion window opens. Each one is downloaded to
 user_files/web/<id>/, its cards are made with the same code as Create All
-Cards, and a normal session is saved for it, so the boxes can be edited
-later in the PDF Occlusion window (it shows up under Open, like any PDF).
+Cards (occlusion cards from the boxes, on slides with any text written onto
+them, and cloze cards), and a normal session is saved for it, so everything
+can be edited later in the PDF Occlusion window (it shows up under Open,
+like any PDF).
 The server is then told, and deletes its copy of the PDFs and boxes.
 
 Building only happens at a quiet moment: on the deck list or a deck's
@@ -19,9 +21,12 @@ never built twice even when telling the server fails: then only the "done"
 call is retried.
 """
 import json
+import math
 import os
 import re
 import time
+from typing import Optional
+
 from aqt import mw
 
 from . import session_store
@@ -194,102 +199,286 @@ def _cfg() -> dict:
     return mw.addonManager.getConfig(__name__.split(".")[0]) or {}
 
 
-class _Pages:
-    """(local index, slide image, boxes) for create_occlusion_notes, each
-    slide rendered only when it is reached, so a long lecture never sits in
-    memory all at once."""
+# What a web deck may hold, checked again here (the server already did): the
+# same caps the server and the website's deck file (assets/make/apkg.js) use.
+_MAX_BOXES = 500            # per slide
+_MAX_ID = 64
+_MAX_NOTE = 5000
+_MAX_LABEL = 200
+_MAX_ANNOTS = 200           # per slide
+_MAX_ANNOT_TEXT = 5000
+_MAX_CLOZE = 200            # per slide
+_MAX_CLOZE_TEXT = 20000
+_MAX_CLOZE_EXTRA = 5000
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
-    def __init__(self, path: str, scale: float, boxes: dict):
+
+def _num(v) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
+def _text(v, cap: int) -> str:
+    return v[:cap] if isinstance(v, str) else ""
+
+
+def _by_page(raw, page_count: int) -> list:
+    """[(local page, value)] of a {"<page>": value} dict, for pages the PDF
+    has, in page order."""
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if str(k).isdigit() and int(k) < page_count:
+                out[int(k)] = v
+    return sorted(out.items())
+
+
+def _clean_boxes(raw, page_count: int) -> dict:
+    """The browser's boxes as the PDF Occlusion window keeps them: exactly
+    the dict its canvas writes (occlusion_canvas._Box.to_dict), so the cards
+    come out as Create All Cards makes them, and opening this deck in the
+    window and creating again finds every card unchanged."""
+    out = {}
+    for page, lst in _by_page(raw, page_count):
+        if not isinstance(lst, list):
+            continue
+        boxes = []
+        for b in lst[:_MAX_BOXES]:
+            if not isinstance(b, dict):
+                continue
+            x, y, w, h = (_num(b.get(c)) for c in ("x", "y", "w", "h"))
+            if None in (x, y, w, h) or not (w > 0 and h > 0):
+                continue
+            if max(abs(x), abs(y), w, h) > 1e6:
+                continue
+            g = b.get("group")
+            gid = (int(g) if isinstance(g, (int, float)) and not isinstance(g, bool)
+                   and float(g).is_integer() and abs(g) <= 2 ** 53 - 1 else None)
+            uid = b.get("group_uid")
+            box = {"x": int(x), "y": int(y), "w": int(w), "h": int(h),
+                   "group": gid,
+                   "group_uid": ((uid[:_MAX_ID] if isinstance(uid, str) and uid else f"gid{gid}")
+                                 if gid is not None else None),
+                   "shape": "ellipse" if b.get("shape") == "ellipse" else "rect",
+                   "mode": b["mode"] if b.get("mode") in ("ao", "oa") else None,
+                   "note": _text(b.get("note"), _MAX_NOTE),
+                   "id": _text(b.get("id"), _MAX_ID) or f"w{len(boxes)}"}
+            # only rotated and labelled boxes carry these keys, as in to_dict
+            angle = _num(b.get("angle"))
+            if angle and round(angle, 3):
+                box["angle"] = round(angle, 3)
+            label = _text(b.get("label"), _MAX_LABEL)
+            if label:
+                box["label"] = label
+            boxes.append(box)
+        if boxes:
+            out[str(page)] = boxes
+    return out
+
+
+def _clean_modes(raw, page_count: int) -> dict:
+    return {str(page): m for page, m in _by_page(raw, page_count) if m in ("ao", "oa")}
+
+
+def _clean_annotations(raw, page_count: int) -> dict:
+    """Text written onto slides, in the canvas's format. Blank ones are
+    dropped, as the window drops them."""
+    out = {}
+    for page, lst in _by_page(raw, page_count):
+        if not isinstance(lst, list):
+            continue
+        kept = []
+        for a in lst[:_MAX_ANNOTS]:
+            if not isinstance(a, dict):
+                continue
+            text = _text(a.get("text"), _MAX_ANNOT_TEXT)
+            x, y, w, h = (_num(a.get(c)) for c in ("x", "y", "w", "h"))
+            if not text.strip() or None in (x, y, w, h) or not (w > 0 and h > 0):
+                continue
+            if max(abs(x), abs(y), w, h) > 1e6:
+                continue
+            color = a.get("color")
+            entry = {"id": _text(a.get("id"), _MAX_ID) or f"a{page}-{len(kept)}",
+                     "x": int(x), "y": int(y), "w": int(w), "h": int(h),
+                     "text": text,
+                     "auto": a.get("auto") is True, "bold": a.get("bold") is True,
+                     "color": color if isinstance(color, str) and _HEX_COLOR.match(color) else "#141414",
+                     "bg": a.get("bg") is not False}
+            size = _num(a.get("size"))
+            if size is not None and 0 < size <= 2000:
+                entry["size"] = int(size) if size.is_integer() else size
+            kept.append(entry)
+        if kept:
+            out[str(page)] = kept
+    return out
+
+
+def _clean_cloze(raw, page_count: int) -> dict:
+    """Cloze cards in cloze_dialog's record format, not yet in Anki."""
+    out = {}
+    for page, lst in _by_page(raw, page_count):
+        if not isinstance(lst, list):
+            continue
+        kept = []
+        for c in lst[:_MAX_CLOZE]:
+            if not isinstance(c, dict) or not isinstance(c.get("text"), str) or not c["text"].strip():
+                continue
+            kept.append({"uid": _text(c.get("uid"), _MAX_ID) or f"c{page}-{len(kept)}",
+                         "nid": None,
+                         "text": c["text"][:_MAX_CLOZE_TEXT],
+                         "extra": _text(c.get("extra"), _MAX_CLOZE_EXTRA),
+                         "slide": c["slide"] if isinstance(c.get("slide"), bool) else True,
+                         "page": page})
+        if kept:
+            out[str(page)] = kept
+    return out
+
+
+class _Slides:
+    """The PDF's slides as the window shows them (with_annotations, as its
+    _page_image), each rendered only when it is reached, so a long lecture
+    never sits in memory all at once."""
+
+    def __init__(self, path: str, scale: float):
         from .pdf_renderer import LazyPages
         self._lazy = LazyPages([path], scale, keep=2)
-        n = len(self._lazy)
-        self._items = []
-        for k, v in sorted(boxes.items(), key=lambda kv: int(kv[0])):
-            i = int(k)
-            if v and 0 <= i < n:
-                self._items.append((i, v))
-        self.page_count = n
+        self.annots: dict = {}
+        self._last = (None, None)
+
+    def __len__(self) -> int:
+        return len(self._lazy)
+
+    def image(self, i: int):
+        if self._last[0] != i:
+            from .occlusion_canvas import with_annotations
+            self._last = (i, with_annotations(self._lazy[i], self.annots.get(str(i))))
+        return self._last[1]
+
+    def get(self, i, default=None):
+        """create_cloze_notes's page_images."""
+        return self.image(i) if isinstance(i, int) and 0 <= i < len(self) else default
+
+    def close(self) -> None:
+        self._last = (None, None)
+        self._lazy.close()
+
+
+class _Pages:
+    """(local index, slide image, boxes) for create_occlusion_notes."""
+
+    def __init__(self, slides: _Slides, boxes: dict):
+        self._slides = slides
+        self._items = sorted((int(k), v) for k, v in boxes.items())
 
     def __len__(self) -> int:
         return len(self._items)
 
     def __iter__(self):
         for i, v in self._items:
-            yield (i, self._lazy[i], v)
-
-    def close(self) -> None:
-        self._lazy.close()
-
-
-def _clean_boxes(raw) -> dict:
-    """The browser's boxes, checked: numbers where numbers belong, rect only."""
-    out = {}
-    if not isinstance(raw, dict):
-        return out
-    for k, lst in raw.items():
-        if not str(k).isdigit() or not isinstance(lst, list):
-            continue
-        boxes = []
-        for b in lst:
-            if not isinstance(b, dict):
-                continue
-            try:
-                x, y, w, h = (float(b[c]) for c in ("x", "y", "w", "h"))
-            except (KeyError, TypeError, ValueError):
-                continue
-            if w <= 0 or h <= 0:
-                continue
-            g = b.get("group")
-            gid = int(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else None
-            # the same dict the canvas writes (ints, mode and note keys), so
-            # opening this deck in the PDF Occlusion window and creating again
-            # finds every card unchanged instead of rewriting them all
-            box = {"x": int(x), "y": int(y), "w": int(w), "h": int(h),
-                   "group": gid,
-                   "group_uid": (str(b.get("group_uid") or f"gid{gid}")[:64]
-                                 if gid is not None else None),
-                   "shape": "rect", "mode": None, "note": "",
-                   "id": str(b.get("id") or "")[:64] or f"w{len(boxes)}"}
-            boxes.append(box)
-        if boxes:
-            out[str(int(k))] = boxes
-    return out
+            yield (i, self._slides.image(i), v)
 
 
 def _build(deck: dict, paths: dict) -> dict:
-    """Make one web deck's cards and save its session. Main thread."""
+    """Make one web deck's cards and save its session, the way the PDF
+    Occlusion window's Create All Cards does (_create_cards and
+    _create_notes there). Main thread."""
     from . import pdf_hosting
-    from .card_builder import create_occlusion_notes, ensure_note_type
 
     cfg = _cfg()
     did = deck["id"]
     scale = float(deck.get("render_scale") or 2.0)
-    boxes = _clean_boxes(deck.get("boxes"))
-    modes = {str(k): v for k, v in (deck.get("page_modes") or {}).items()
-             if v in ("ao", "oa") and str(k) in boxes}
     title = str(deck.get("title") or "").strip()[:200]
     deck_name = (str(deck.get("deck") or "").strip() or title or "PDF Occlusion")[:200]
     slides, notes = paths["slides"], paths.get("notes") or ""
 
-    note_type = ensure_note_type(mw.col, cfg.get("note_type_name", "PDF Occlusion"))
+    pages = _Slides(slides, scale)
+    try:
+        page_count = len(pages)
+        boxes = _clean_boxes(deck.get("boxes"), page_count)
+        modes = _clean_modes(deck.get("page_modes"), page_count)
+        annots = _clean_annotations(deck.get("annotations"), page_count)
+        cloze = _clean_cloze(deck.get("cloze_cards"), page_count)
+        pages.annots = annots
+        res = _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze)
+    finally:
+        pages.close()
+
+    # the record first: from here on this deck is never built again
+    _mark(did, built_at=int(time.time()), created=res["created"],
+          updated=res["updated"], pdf=slides, done=False)
+    session_store.save(slides, {
+        "lecture": title,
+        "notes_pdf": notes,
+        "boxes": boxes,
+        "page_modes": modes,
+        "annotations": annots,
+        "note_map": res["note_map"],
+        "image_map": res["image_map"],
+        "cloze_cards": res["cloze_cards"],
+        "cloze_stale": [],
+        "render_scale": scale,
+        "page_count": page_count,
+        "deck": deck_name,
+    })
+    hosting, links = res["hosting"], res["links"]
+    if hosting and hosting.get("git_push"):
+        urls = [u for u in links.values() if u and pdf_hosting.is_url(u)]
+        if urls:
+            mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls),
+                                         lambda fut: None)
+    telemetry.track("web_deck_imported", cards=res["created"] + res["updated"],
+                    pages=len(set(boxes) | set(cloze)), error=bool(res["failed"]))
+    from aqt.utils import showWarning
+    if res["no_cloze_type"]:
+        showWarning(
+            "No cloze note type found in this collection, so the cloze "
+            "cards were skipped.\n\nAdd Anki's stock “Cloze” note type "
+            "(Tools → Manage Note Types → Add) and create again.")
+    if res["failed"]:
+        showWarning(
+            f"Some cards from “{title or deck_name}” couldn't be made "
+            f"({res['failed']}).\n\nOpen it from Open in the PDF Occlusion window "
+            "and choose Create to finish.", title="PDF Occlusion")
+    return {"created": res["created"], "updated": res["updated"]}
+
+
+def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze) -> dict:
+    from . import pdf_hosting
+    from .card_builder import (cloze_note_type, create_cloze_notes,
+                               create_occlusion_notes, ensure_note_type)
+
+    # in page order, as the window lists them
+    cloze_list = [dict(c) for k in sorted(cloze, key=int) for c in cloze[k]]
+    out = {"created": 0, "updated": 0, "note_map": {}, "image_map": {},
+           "cloze_cards": {k: [dict(c) for c in v] for k, v in cloze.items()},
+           "failed": "", "no_cloze_type": False, "hosting": None, "links": {}}
+
+    # only when there are boxes: a cloze-only deck shouldn't plant the
+    # occlusion note type in a collection that has never used it
+    note_type = ensure_note_type(mw.col, cfg.get("note_type_name", "PDF Occlusion")) if boxes else None
+    cloze_type = cloze_note_type(mw.col)
+    if cloze_type is None and cloze_list:
+        out["no_cloze_type"] = True
     deck_id = mw.col.decks.id(deck_name)
 
     links = {slides: slides, notes: notes}
     hosting = pdf_hosting.settings(cfg.get("pdf_hosting"))
-    if hosting:
+    if hosting and boxes:
         for loc in (slides, notes):
             if loc:
                 try:
                     links[loc] = pdf_hosting.publish(loc, hosting)
                 except OSError:
                     links[loc] = loc
+    out["hosting"], out["links"] = hosting, links
 
-    pages = _Pages(slides, scale, boxes)
-    page_count = pages.page_count
-    note_map, image_map, created, updated, failed = {}, {}, 0, 0, ""
+    page_count = len(pages)
+    occlusion = _Pages(pages, boxes)
     try:
         mw.progress.start(label="PDF Occlusion: Adding Cards from the Website",
-                          max=max(1, len(pages)))
+                          max=max(1, len(occlusion)))
     except Exception:       # noqa: BLE001 - progress is best-effort
         pass
     try:
@@ -299,66 +488,62 @@ def _build(deck: dict, paths: dict) -> dict:
             except Exception:   # noqa: BLE001
                 pass
             return True
-        res = create_occlusion_notes(
-            mw.col, deck_id, note_type, pages,
-            mask_color=tuple(cfg.get("mask_color", [120, 120, 120])),
-            mask_opacity=int(cfg.get("mask_opacity", 255)),
-            highlight_color=tuple(cfg.get("highlight_color", [131, 110, 170])),
-            lecture_name=title,
-            total_slides=page_count,
-            slides_pdf=links.get(slides, slides),
-            notes_pdf=links.get(notes, notes) if notes else "",
-            default_mode=cfg.get("occlusion_mode", "ao"),
-            page_modes=modes,
-            on_progress=on_progress,
-        )
-        note_map, image_map = res["note_map"], res["image_map"]
-        created, updated = res["created"], res["updated"]
+        if boxes:
+            res = create_occlusion_notes(
+                mw.col, deck_id, note_type, occlusion,
+                mask_color=tuple(cfg.get("mask_color", [120, 120, 120])),
+                mask_opacity=int(cfg.get("mask_opacity", 255)),
+                highlight_color=tuple(cfg.get("highlight_color", [131, 110, 170])),
+                lecture_name=title,
+                total_slides=page_count,
+                slides_pdf=links.get(slides, slides),
+                notes_pdf=links.get(notes, notes),
+                default_mode=_default_mode(cfg),
+                page_modes=modes,
+                on_progress=on_progress,
+            )
+            out["note_map"], out["image_map"] = res["note_map"], res["image_map"]
+            out["created"] += res["created"]
+            out["updated"] += res["updated"]
+        if cloze_list and cloze_type is not None:
+            def caption_for(local):
+                label = f"Slide {local + 1}/{page_count}"
+                lecture = (title or "").strip()
+                return f"{lecture} · {label}" if lecture else label
+
+            cres = create_cloze_notes(
+                mw.col, deck_id, cloze_type, cloze_list,
+                page_images=pages,
+                image_map=out["image_map"],
+                caption_for=caption_for,
+            )
+            out["image_map"] = cres["image_map"]
+            nids = {c["uid"]: c["nid"] for c in cres["cards"]}
+            for lst in out["cloze_cards"].values():
+                for c in lst:
+                    c["nid"] = nids.get(c["uid"], c["nid"])
+            out["created"] += cres["created"]
+            out["updated"] += cres["updated"]
     except Exception as e:      # noqa: BLE001
-        # cards made before the error are kept, and the session below lets
+        # cards made before the error are kept, and the session lets
         # Create All Cards finish the rest without making them twice
-        note_map, image_map = getattr(e, "partial_maps", ({}, {}))
-        failed = str(e)[:200]
-        if not note_map:
+        if hasattr(e, "partial_maps"):
+            out["note_map"], out["image_map"] = e.partial_maps
+        out["failed"] = str(e)[:200]
+        if not out["note_map"] and not any(c["nid"] for lst in out["cloze_cards"].values() for c in lst):
             raise
     finally:
-        pages.close()
         try:
             mw.progress.finish()
         except Exception:   # noqa: BLE001
             pass
+    return out
 
-    # the record first: from here on this deck is never built again
-    _mark(did, built_at=int(time.time()), created=created, updated=updated,
-          pdf=slides, done=False)
-    session_store.save(slides, {
-        "lecture": title,
-        "notes_pdf": notes,
-        "boxes": boxes,
-        "page_modes": modes,
-        "annotations": {},
-        "note_map": note_map,
-        "image_map": image_map,
-        "cloze_cards": {},
-        "cloze_stale": [],
-        "render_scale": scale,
-        "page_count": page_count,
-        "deck": deck_name,
-    })
-    if hosting and hosting.get("git_push"):
-        urls = [u for u in links.values() if u and pdf_hosting.is_url(u)]
-        if urls:
-            mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls),
-                                         lambda fut: None)
-    telemetry.track("web_deck_imported", cards=created + updated,
-                    pages=len(boxes), error=bool(failed))
-    if failed:
-        from aqt.utils import showWarning
-        showWarning(
-            f"Some cards from “{title or deck_name}” couldn't be made "
-            f"({failed}).\n\nOpen it from Open in the PDF Occlusion window "
-            "and choose Create to finish.", title="PDF Occlusion")
-    return {"created": created, "updated": updated}
+
+def _default_mode(cfg: dict) -> str:
+    """The window's _default_mode: the config value; slides override it."""
+    mode = cfg.get("occlusion_mode", "ao")
+    return mode if mode in ("ao", "oa") else "ao"
 
 
 def _send_done(deck_id: str, rec: dict) -> None:

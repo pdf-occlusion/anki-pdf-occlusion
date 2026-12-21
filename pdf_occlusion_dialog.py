@@ -25,8 +25,7 @@ from . import note_recovery
 from . import pdf_hosting
 from . import session_store
 from .cloze_dialog import ClozeColumn, ClozeComposer, fly_to_chip
-from .occlusion_canvas import (OcclusionCanvas, annotation_rect,
-                               draw_annotation)
+from .occlusion_canvas import OcclusionCanvas, with_annotations
 from .card_builder import (ensure_note_type, create_occlusion_notes,
                            create_cloze_notes, cloze_note_type,
                            cloze_card_count, pdf_path_in, SLIDES_PDF_FIELD,
@@ -1955,13 +1954,7 @@ class PDFOcclusionDialog(QDialog):
         cached = self._page_cache.get(idx)
         if cached is not None:
             return cached
-        img = QImage(self._pages[idx])
-        p = QPainter(img)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        for a in annots:
-            draw_annotation(p, a, annotation_rect(a))
-        p.end()
+        img = with_annotations(self._pages[idx], annots)
         self._page_cache[idx] = img
         return img
 
