@@ -54,6 +54,7 @@ ADDON_FILES = [
     "manifest.json",
     "icon.svg",
     "logo.svg",
+    "example-boxes.png",
     "caret.svg",
     "caret_muted.svg",
 ]

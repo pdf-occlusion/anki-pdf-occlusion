@@ -15,7 +15,7 @@ from aqt.qt import (
     Qt, QRect, QRectF, QPoint, QPointF, QSize, QImage, QPixmap, QIcon, QColor, QPen,
     QFont, QFontMetrics, QPainter, QByteArray, QObject, QEvent,
     QProgressDialog, QMenu, QDesktopServices, QUrl, QTimer, QSlider,
-    QWidgetAction,
+    QWidgetAction, pyqtSignal,
 )
 from aqt.utils import askUser, showInfo, showWarning, tooltip
 
@@ -353,6 +353,8 @@ class _SlideRail(QListWidget):
     _BUDGET = 0.012   # seconds of rendering per tick
     _KEEP = 160       # thumbnails held at most
 
+    tick_clicked = pyqtSignal(int)
+
     def __init__(self, render, info, parent=None):
         """render(row, width_px) -> QImage or None.
         info(row) -> (label, boxes, marked, page_width_px)."""
@@ -368,6 +370,8 @@ class _SlideRail(QListWidget):
         self.setItemDelegate(_ThumbDelegate(self))
         self._render, self._info = render, info
         self._thumbs: dict = {}
+        self._ticks = None            # rows ticked for Generate, while its panel is open
+        self._tickable: set = set()   # the rows that can be: the lecture's own
         self._sizes: list = []        # page sizes in points, per row
         self._aspect = 0.75
         self._mask = QColor(120, 120, 120)
@@ -376,6 +380,47 @@ class _SlideRail(QListWidget):
         self._timer.setInterval(0)
         self._timer.timeout.connect(self._tick)
         self.verticalScrollBar().valueChanged.connect(self.kick)
+
+    # -- Generate's ticks: a click on one is not a click on the slide ---------
+
+    def set_ticks(self, ticks, rows=()):
+        """Rows ticked, out of those that can be; None takes the ticks away."""
+        self._ticks, self._tickable = ticks, set(rows)
+        self.viewport().update()
+
+    def _slide_rect(self, rect: QRect, row: int) -> QRectF:
+        """Where a row's slide is drawn inside the row."""
+        area = QRectF(rect).adjusted(self.PAD + self.INSET, self.GAP + self.INSET,
+                                     -self.PAD - self.INSET, -self.GAP - self.INSET)
+        w_pt, h_pt = (self._sizes[row] if row < len(self._sizes)
+                      else (1.0, self._aspect))
+        aspect = (h_pt / w_pt) if w_pt else self._aspect
+        tw, th = area.width(), area.width() * aspect
+        if th > area.height():
+            th, tw = area.height(), area.height() / aspect
+        return QRectF(area.center().x() - tw / 2, area.center().y() - th / 2, tw, th)
+
+    def _tick_at(self, pos) -> Optional[int]:
+        row = self.indexAt(pos).row()
+        if self._ticks is None or row not in self._tickable:
+            return None
+        r = self._slide_rect(self.visualItemRect(self.item(row)), row)
+        # easier to hit than it looks
+        return row if QRectF(r.right() - 32, r.top() - 4, 36, 36).contains(QPointF(pos)) else None
+
+    def mousePressEvent(self, ev):
+        row = self._tick_at(ev.pos()) if ev.button() == Qt.MouseButton.LeftButton else None
+        if row is None:
+            super().mousePressEvent(ev)
+        else:
+            self.tick_clicked.emit(row)
+
+    mouseDoubleClickEvent = mousePressEvent
+
+    def mouseMoveEvent(self, ev):
+        # a drag that began on a tick must not select the slides it passes
+        if self._ticks is None:
+            super().mouseMoveEvent(ev)
 
     def set_mask_color(self, rgb: tuple):
         self._mask = QColor(*[int(v) for v in rgb[:3]])
@@ -477,14 +522,7 @@ class _SlideRail(QListWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(c["rail_on"]))
             p.drawRoundedRect(hi, 6, 6)
-        area = hi.adjusted(self.INSET, self.INSET, -self.INSET, -self.INSET)
-        w_pt, h_pt = (self._sizes[row] if row < len(self._sizes)
-                      else (1.0, self._aspect))
-        aspect = (h_pt / w_pt) if w_pt else self._aspect
-        tw, th = area.width(), area.width() * aspect
-        if th > area.height():
-            th, tw = area.height(), area.height() / aspect
-        tr = QRectF(area.center().x() - tw / 2, area.center().y() - th / 2, tw, th)
+        tr = self._slide_rect(rect, row)
 
         # a hairline shadow, then the slide
         p.setPen(Qt.PenStyle.NoPen)
@@ -534,6 +572,18 @@ class _SlideRail(QListWidget):
             p.setPen(QPen(QColor(c["rail_on"] if selected else c["window"]), 2))
             p.setBrush(QColor(c["accent"]))
             p.drawEllipse(centre, 4, 4)
+
+        if self._ticks is not None and row in self._tickable:
+            on = row in self._ticks
+            at = QPointF(tr.right() - 15, tr.top() + 15)
+            p.setPen(QPen(QColor("#ffffff" if on else "#c7c7cc"), 2 if on else 1.5))
+            p.setBrush(QColor(c["accent"]) if on else QColor(255, 255, 255, 235))
+            p.drawEllipse(at, 10, 10)
+            if on:
+                p.setPen(QPen(QColor("#ffffff"), 1.8, Qt.PenStyle.SolidLine,
+                              Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPolyline([at + QPointF(-4, 0.4), at + QPointF(-1.2, 3.2), at + QPointF(4.2, -3.2)])
         p.restore()
 
 
@@ -1078,6 +1128,7 @@ class PDFOcclusionDialog(QDialog):
 
         self._rail = _SlideRail(self._render_thumb, self._thumb_info)
         self._rail.currentRowChanged.connect(self._on_rail_row)
+        self._rail.tick_clicked.connect(self._on_tick)
         self._rail.setVisible(False)
         body.addWidget(self._rail)
 
@@ -1193,6 +1244,8 @@ class PDFOcclusionDialog(QDialog):
 
         body.addWidget(self._stage, stretch=1)
         root.addLayout(body, stretch=1)
+        self._body = body             # Generate's panel joins at the right while it is open
+        self._generate = None
 
         # Re-fit a fitted slide when the window is resized, once it settles.
         self._resize_timer = QTimer(self)
@@ -1702,6 +1755,8 @@ class PDFOcclusionDialog(QDialog):
 
     def done(self, result: int):
         # runs on accept, reject (Esc) and window close — work is never lost
+        if self._generate is not None:
+            self._generate.close_panel()
         self._persist_sessions()
         try:
             gui_hooks.theme_did_change.remove(self._on_theme_changed)
@@ -2098,6 +2153,8 @@ class PDFOcclusionDialog(QDialog):
         """The primary button says how many cards it would make, boxes and
         cloze together. It stays live at zero when there are cards out there
         to update or delete (all boxes on a slide removed, say)."""
+        if self._generate is not None:
+            self._generate.slides_changed()
         if not self._pages:
             self._create_btn.set_count(0)
             self._create_btn.setToolTip("")
@@ -2214,14 +2271,6 @@ class PDFOcclusionDialog(QDialog):
     # ordinary boxes, one undo step on the slide in view, nothing saved
     # until Create All Cards.
 
-    def _auto_scope_pages(self, doc: dict, scope: str) -> list:
-        start, count = doc["start"], doc["count"]
-        if scope == "current":
-            return [self._page_index]
-        if scope == "all":
-            return list(range(start, start + count))
-        return [i for i in range(start, start + count) if not self._boxes.get(i)]
-
     def _auto_notes_text(self, doc: dict) -> str:
         path = doc.get("notes_pdf") or ""
         if not path or not os.path.exists(path):
@@ -2245,22 +2294,65 @@ class PDFOcclusionDialog(QDialog):
         return "\n\n".join(parts)[:12000]
 
     def _open_auto_occlude(self):
-        if not self._pages:
-            return
-        self._save_current_boxes()
-        doc = self._doc_for_page(self._page_index)
-        if not doc:
-            return
-        counts = {k: len(self._auto_scope_pages(doc, k)) for k, _ in auto_occlude.SCOPES}
-        telemetry.track("auto_occlude_open", pages=doc["count"],
-                        signed_in=bool(auto_occlude.account().get("token")))
-        win = auto_occlude.AutoOccludeDialog(
-            self, bool(doc.get("notes_pdf")), counts, _primary_qss())
-        if not win.exec() or not win.chosen:
+        """Show or hide Generate's panel, at the right of the slide."""
+        if self._generate is not None:
+            self._generate.close_panel()
             telemetry.track("auto_occlude_closed")
             return
-        s = win.chosen
-        idxs = self._auto_scope_pages(doc, s["scope"])
+        doc = self._doc_for_page(self._page_index) if self._pages else None
+        if not doc:
+            return
+        telemetry.track("auto_occlude_open", pages=doc["count"],
+                        signed_in=bool(auto_occlude.account().get("token")))
+        if self._cloze.isVisible():       # one panel at the right at a time
+            self._open_cloze()
+        self._generate = auto_occlude.GeneratePanel(self, _primary_qss())
+        self._generate.start.connect(self._start_auto_occlude)
+        self._generate.closed.connect(self._close_generate)
+        self._body.addWidget(self._generate)
+        self._rail.setVisible(True)       # its ticks are how slides are chosen
+        self._rail.set_current(self._page_index)
+        self._refit()
+
+    def _close_generate(self):
+        panel, self._generate = self._generate, None
+        if panel is None:
+            return
+        self._body.removeWidget(panel)
+        panel.hide()
+        panel.deleteLater()
+        self._rail.set_ticks(None)
+        self._rail.setVisible(bool(self._pages) and self._rail_btn.isChecked())
+        self._canvas.setFocus()
+        self._refit()
+
+    # what the panel asks of this window
+
+    def generate_slides(self) -> Optional[dict]:
+        """The lecture the slide on show belongs to: its slides, those with boxes."""
+        doc = self._doc_for_page(self._page_index) if self._pages else None
+        if not doc:
+            return None
+        pages = list(range(doc["start"], doc["start"] + doc["count"]))
+        boxed = {i for i in pages if self._boxes.get(i)}
+        if self._canvas.has_image():      # the slide on show is saved when it is left
+            (boxed.add if self._canvas.get_boxes() else boxed.discard)(self._page_index)
+        return {"pages": pages, "boxed": boxed, "current": self._page_index,
+                "notes": bool(doc.get("notes_pdf"))}
+
+    def set_ticks(self, ticks, rows):
+        self._rail.set_ticks(ticks, rows)
+
+    def _on_tick(self, row: int):
+        if self._generate is not None:
+            self._generate.toggle_slide(row)
+
+    def _start_auto_occlude(self, s: dict, idxs: list):
+        self._close_generate()
+        self._save_current_boxes()
+        doc = self._doc_for_page(self._page_index)
+        if not doc or not idxs:
+            return
         telemetry.track("auto_occlude_start", pages=len(idxs), custom_chars=len(s.get("custom") or ""),
                         **{k: v for k, v in s.items() if k not in ("custom", "show_more")})
         if len(idxs) > 150:
@@ -2271,7 +2363,7 @@ class PDFOcclusionDialog(QDialog):
         # each slide is rendered when the run reaches it, not all before it starts
         pages = [(i, doc["path"], i - doc["start"], (lambda i=i: self._page_image(i))) for i in idxs]
         notes = self._auto_notes_text(doc) if s.get("use_notes") else ""
-        self._auto_replace = s["scope"] in ("all", "current")
+        self._auto_replace = s["scope"] != "empty"       # slides chosen by hand start over
         self._auto_btn.setEnabled(False)
         self._auto_run = auto_occlude.Run(self, pages, s, notes,
                                           self._auto_page_boxes, self._auto_finished,
@@ -2342,6 +2434,8 @@ class PDFOcclusionDialog(QDialog):
         if not self._pages:
             return
         showing = not self._cloze.isVisible()
+        if showing and self._generate is not None:       # one panel at the right at a time
+            self._generate.close_panel()
         self._sync_panel_height()
         self._cloze_side.setVisible(showing)
         self._sync_tools()

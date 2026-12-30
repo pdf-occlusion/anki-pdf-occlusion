@@ -28,10 +28,10 @@ from typing import Optional
 
 from aqt import mw
 from aqt.qt import (
-    QApplication, QBuffer, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFormLayout, QGridLayout, QHBoxLayout, QIODevice, QImage, QLabel,
-    QButtonGroup, QPlainTextEdit, QProgressDialog, QPushButton, QTimer, QVBoxLayout,
-    QWidget, Qt,
+    QAbstractButton, QApplication, QBuffer, QButtonGroup, QCheckBox, QColor, QComboBox, QFont, QFontMetrics,
+    QFrame, QHBoxLayout, QIcon, QImage, QIODevice, QLabel, QMenu, QPainter, QPainterPath, QPen, QPixmap,
+    QPlainTextEdit, QPointF, QProgressDialog, QPushButton, QRect, QRectF, QScrollArea, QSize, QSizePolicy,
+    QSpinBox, QTimer, QToolButton, QVBoxLayout, QWidget, Qt, pyqtSignal,
 )
 from aqt.utils import showWarning, tooltip
 
@@ -67,12 +67,6 @@ MORE = [
         ("per_cell", "One Card per Cell"),
         ("per_row", "One Card per Row"),
     ]),
-]
-CHOICES = MORE
-SCOPES = [
-    ("empty", "Only Slides I Haven't Boxed"),
-    ("current", "Only This Slide"),
-    ("all", "All Slides (Clears My Boxes)"),
 ]
 DEFAULTS = {
     "density": "balanced",
@@ -706,7 +700,7 @@ class SignIn:
             "Sign in with Google there, then click “link this anki”.",
             "Cancel", 0, 0, self.parent)
         self.box.setWindowTitle("Sign In")
-        # in front of the Auto-occlude window until signed in or cancelled
+        # in front of the window until signed in or cancelled
         self.box.setWindowModality(Qt.WindowModality.WindowModal)
         self.box.setMinimumDuration(0)
         self.box.canceled.connect(self._cancel)
@@ -755,9 +749,13 @@ class SignIn:
         in_background(go, done)
 
 
-# ------------------------------------------------------------------ the window
+# ------------------------------------------------------------------ the panel
 
-MAKES = [("occlusion", "Boxes"), ("atomic", "Cards"), ("quiz", "Quiz")]
+MAKES = [
+    ("occlusion", "Boxes", "Hide the labels on each slide"),
+    ("atomic", "Cards", "Fill in one missing word"),
+    ("quiz", "Quiz", "Exam questions with answers"),
+]
 # Cloze card styles: how deep the cards go. The text is added to the
 # student's own instructions when the cards are written.
 CARD_STYLES = [
@@ -776,165 +774,12 @@ QUIZ_STYLES = [
 QUIZ_COUNT = (5, 40)       # the server's limits
 
 
-def _preview(kind: str, size: int = 56, white: bool = False):
-    """A small drawing of each choice: what it makes, or how its questions look.
-    white: drawn in white for the purple start button."""
-    from aqt.qt import QIcon, QPainter, QPixmap, QColor, QPen, QRectF, QPointF
-    from aqt.theme import theme_manager
-    night = theme_manager.night_mode
-    ink = QColor(220, 220, 225) if night else QColor(58, 58, 60)
-    soft = QColor(ink); soft.setAlpha(110)
-    mask = QColor(124, 124, 128)
-    accent = QColor(150, 128, 210) if night else QColor(110, 90, 168)
-    if white:
-        ink = QColor(255, 255, 255)
-        soft = QColor(255, 255, 255, 170)
-        mask = QColor(255, 255, 255, 150)
-        accent = QColor(255, 255, 255)
-    pm = QPixmap(size * 2, size * 2)
-    pm.setDevicePixelRatio(2)
-    pm.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(ink, 1.6))
-    p.setBrush(QColor(0, 0, 0, 0))
-    s = size
-
-    def lines(x, y, widths, gap=6, col=soft, w=1.6):
-        p.setPen(QPen(col, w))
-        for k, ww in enumerate(widths):
-            p.drawLine(int(x), int(y + k * gap), int(x + ww), int(y + k * gap))
-
-    if kind == "occlusion":        # a slide: a figure with its labels boxed
-        p.drawRoundedRect(QRectF(5, 11, s - 10, s - 22), 3, 3)
-        p.setPen(QPen(soft, 1.4)); p.drawEllipse(QRectF(11, 20, 15, 15))
-        p.fillRect(QRectF(30, 18, 18, 5), mask)
-        p.fillRect(QRectF(30, 26, 14, 5), accent)
-        p.fillRect(QRectF(30, 34, 17, 5), mask)
-    elif kind == "atomic":         # a flashcard: a sentence with one blank, a second card behind
-        p.setPen(QPen(soft, 1.4))
-        p.drawRoundedRect(QRectF(12, 9, s - 20, s - 24), 4, 4)
-        p.setPen(QPen(ink, 1.6))
-        p.setBrush(QColor(0, 0, 0, 0))
-        p.drawRoundedRect(QRectF(6, 15, s - 20, s - 24), 4, 4)
-        lines(12, 25, [s - 32])
-        lines(12, 33, [6])
-        p.setPen(QPen(accent, 1.4))
-        p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 60))
-        p.drawRoundedRect(QRectF(21, 29.5, 16, 7), 2, 2)
-        p.setPen(QPen(accent, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        for dx in (25.5, 29, 32.5):
-            p.drawPoint(QPointF(dx, 33))
-        p.setBrush(QColor(0, 0, 0, 0))
-        lines(40, 33, [s - 54])
-        lines(12, 41, [s - 38])
-    elif kind == "quiz":           # a question with five choices, one picked
-        lines(9, 11, [s - 18, s - 26], gap=5, col=ink)
-        for k in range(4):
-            y = 25 + k * 7.5
-            p.setPen(QPen(ink, 1.2))
-            p.setBrush(accent if k == 2 else QColor(0, 0, 0, 0))
-            p.drawEllipse(QRectF(9, y - 2.5, 5, 5))
-            p.setBrush(QColor(0, 0, 0, 0))
-            lines(18, y, [s - 32 - (k % 2) * 6])
-    elif kind == "step1":          # a vignette with a lab table, asking why
-        lines(8, 10, [s - 16, s - 16, s - 22, s - 28])
-        p.setPen(QPen(soft, 1.0))
-        p.drawRect(QRectF(8, 33, s - 16, 11)); p.drawLine(int(s / 2), 33, int(s / 2), 44)
-        lines(8, 50, [s - 30], col=accent, w=2.0)
-    elif kind == "shelf":          # a vignette with vitals, asking what next
-        lines(8, 10, [s - 16, s - 20, s - 16, s - 26])
-        p.setPen(QPen(soft, 1.2))
-        for k in range(3):
-            p.drawRoundedRect(QRectF(8 + k * 14, 33, 11, 8), 2, 2)
-        lines(8, 50, [s - 24], col=accent, w=2.0)
-    else:                          # recall: one short line
-        lines(8, 24, [s - 20])
-        lines(8, 34, [s - 34], col=accent, w=2.0)
-    p.end()
-    return QIcon(pm)
-
-
 def _credits_left(b: dict):
     """The one balance; a server from before credits says pages_left."""
     if not b:
         return None
     v = b.get("credits_left", b.get("pages_left"))
     return int(v) if v is not None else None
-
-
-class _CreditMeter(QWidget):
-    """What a run costs, drawn: the number of credits in an accent pill, a bar of
-    the balance with this run's share filled, and what is left after."""
-
-    def __init__(self, c: dict):
-        super().__init__()
-        self.c = c
-        self.need, self.left, self.free = 0, None, None
-        self.suffix = ""
-        self.setMinimumHeight(30)
-        self.setMinimumWidth(220)
-
-    def set(self, need: int, left, free=None, suffix: str = ""):
-        self.need, self.left, self.free, self.suffix = need, left, free, suffix
-        self.update()
-
-    def text(self) -> str:      # for tests and logs
-        if self.free is not None:
-            return f"{self.free} Free Credits"
-        if self.left is None:
-            return f"{self.need} credits"
-        return f"{self.need} of {self.left} credits{self.suffix}"
-
-    def paintEvent(self, _e):
-        from aqt.qt import QPainter, QColor, QRectF, QFont, QFontMetrics, QPen
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c = self.c
-        accent, sub, line = QColor(c["accent"]), QColor(c["sub"]), QColor(c["line"])
-        red = QColor("#d93025")
-        f = QFont(self.font())
-        f.setPixelSize(12)
-        f.setBold(True)
-        cy = self.height() / 2
-        if self.free is not None:          # signed out: what a new account gets
-            p.setFont(f)
-            p.setPen(accent)
-            p.drawText(QRectF(0, 0, self.width(), self.height()),
-                       int(Qt.AlignmentFlag.AlignVCenter), f"{self.free} Free Credits")
-            p.end()
-            return
-        short = self.left is not None and self.need > self.left
-        col = red if short else accent
-        # the pill: how many this run uses
-        label = f"{self.need:,} Credit{'s' if self.need != 1 else ''}"
-        w = QFontMetrics(f).horizontalAdvance(label) + 18
-        pill = QRectF(0, cy - 11, w, 22)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(col.red(), col.green(), col.blue(), 38))
-        p.drawRoundedRect(pill, 11, 11)
-        p.setFont(f)
-        p.setPen(col)
-        p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), label)
-        p.end()
-
-
-def _go_icon(size: int = 20):
-    """A plain white arrow: go."""
-    from aqt.qt import QIcon, QPainter, QPixmap, QColor, QPen, QPointF
-    pm = QPixmap(size * 2, size * 2)
-    pm.setDevicePixelRatio(2)
-    pm.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(QColor(255, 255, 255), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                  Qt.PenJoinStyle.RoundJoin))
-    s = size
-    p.drawLine(QPointF(s * .22, s * .5), QPointF(s * .76, s * .5))
-    p.drawLine(QPointF(s * .52, s * .26), QPointF(s * .78, s * .5))
-    p.drawLine(QPointF(s * .52, s * .74), QPointF(s * .78, s * .5))
-    p.end()
-    return QIcon(pm)
 
 
 def _initial_icon(email: str, c: dict, size: int = 26, credits=None):
@@ -955,396 +800,573 @@ def _initial_icon(email: str, c: dict, size: int = 26, credits=None):
     return QIcon(pm)
 
 
-class AutoOccludeDialog(QDialog):
-    """What to make from the lecture, and how. Returns the chosen settings via .chosen."""
+class _Example(QAbstractButton):
+    """One thing Generate can make: an example of it, its name and what it does."""
 
-    LABEL_W = 92
+    H, EX_W = 86, 140
 
-    def __init__(self, parent, has_notes: bool, slide_counts: dict, primary_qss: str):
-        super().__init__(parent)
-        from aqt.qt import QToolButton, QSize, QFrame, QSlider, QMenu
+    def __init__(self, kind: str, name: str, what: str, c: dict):
+        super().__init__()
+        self.kind, self.what, self.c = kind, what, c
+        self.setText(name)
+        self.setAccessibleDescription(what)
+        self.setCheckable(True)
+        self.setFixedHeight(self.H)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.pic = (QPixmap(os.path.join(os.path.dirname(__file__), "example-boxes.png"))
+                    if kind == "occlusion" else None)
+
+    def enterEvent(self, e):
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.update()
+        super().leaveEvent(e)
+
+    def paintEvent(self, _e):
+        c = self.c
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        on = self.isChecked()
+        w = 2.0 if on else 1.0
+        box = QRectF(self.rect()).adjusted(w / 2, w / 2, -w / 2, -w / 2)
+        shape = QPainterPath()
+        shape.addRoundedRect(box, 10, 10)
+        p.fillPath(shape, QColor(c["btn_hover"] if self.underMouse() else c["btn"]))
+        p.save()
+        p.setClipPath(shape)
+        ex = QRectF(0, 0, self.EX_W, self.height())
+        p.fillRect(ex, QColor(c["stage"]))
+        self._example(p, ex)
+        p.restore()
+        p.setPen(QPen(QColor(c["accent"] if on or self.hasFocus() else c["btn_line"]), w))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(shape)
+
+        # the name, and under it what it does
+        x, width = self.EX_W + 12, self.width() - self.EX_W - 20
+        name, what = QFont(self.font()), QFont(self.font())
+        name.setPixelSize(14)
+        name.setWeight(QFont.Weight.DemiBold)
+        what.setPixelSize(13)
+        wrap = int(Qt.TextFlag.TextWordWrap)
+        nh = QFontMetrics(name).height()
+        wr = QFontMetrics(what).boundingRect(QRect(0, 0, int(width), 200), wrap, self.what)
+        y = (self.height() - nh - wr.height()) / 2
+        p.setFont(name)
+        p.setPen(QColor(c["text"]))
+        p.drawText(QRectF(x, y, width, nh), 0, self.text())
+        p.setFont(what)
+        p.setPen(QColor(c["sub"]))
+        p.drawText(QRectF(x, y + nh, width, wr.height() + 2), wrap, self.what)
+        p.end()
+
+    def _example(self, p, ex):
+        if self.pic is not None:
+            if not self.pic.isNull():
+                h = ex.width() * self.pic.height() / self.pic.width()
+                p.drawPixmap(QRectF(0, (ex.height() - h) / 2, ex.width(), h), self.pic, QRectF(self.pic.rect()))
+            return
+        f = QFont(self.font())
+        f.setPixelSize(10)
+        fm, lh = QFontMetrics(f), 13
+        lines = (["", "ribosomes begin to be", "built."] if self.kind == "atomic"
+                 else ["A cell cannot make", "ribosomes. Which part", "has failed?", "", ""])
+        paper = QRectF(4, 0, ex.width() - 8, len(lines) * lh + 10)
+        paper.moveTop((ex.height() - paper.height()) / 2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 22))
+        p.drawRoundedRect(paper.adjusted(0, 1, 0, 1.5), 6, 6)
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(paper, 6, 6)
+        ink, left = QColor("#1d1d1f"), paper.left() + 9
+        p.setFont(f)
+
+        def text(x, i, s, col=ink):
+            p.setPen(col)
+            p.drawText(QPointF(x, paper.top() + 5 + i * lh + fm.ascent() + (lh - fm.height()) / 2), s)
+
+        for i, s in enumerate(lines):
+            text(left, i, s)
+        if self.kind == "atomic":
+            text(left, 0, "The ")
+            x = left + fm.horizontalAdvance("The ")
+            bold = QFont(f)
+            bold.setBold(True)
+            cw = QFontMetrics(bold).horizontalAdvance("[...]") + 10
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#efebf8"))
+            p.drawRoundedRect(QRectF(x, paper.top() + 5, cw, lh), 3, 3)
+            p.setFont(bold)
+            text(x + 5, 0, "[...]", QColor("#5b4796"))
+            p.setFont(f)
+            text(x + cw + 3, 0, "is where")
+        else:
+            for i, s in ((3, "Golgi apparatus"), (4, "Nucleolus")):
+                p.setPen(QPen(QColor("#3a3a3c"), 1.2))
+                p.setBrush(QColor("#6e5aa8") if i == 4 else Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(left + 4, paper.top() + 5 + i * lh + lh / 2), 3.4, 3.4)
+                text(left + 13, i, s)
+
+
+class _Instructions(QPlainTextEdit):
+    """One line until there is more in it: the settings do the work, this only adds to them."""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setObjectName("instructions")
+        self.setTabChangesFocus(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.document().documentLayout().documentSizeChanged.connect(lambda _s: self._grow())
+        self._grow()
+
+    def _grow(self):
+        lines = max(1, min(5, int(self.document().size().height())))
+        self.setFixedHeight(lines * QFontMetrics(self.font()).lineSpacing() + 18)
+
+
+class GeneratePanel(QFrame):
+    """What to make from the lecture, and how: a panel at the right of the slide.
+
+    owner is the PDF Occlusion window. It answers generate_slides() (the
+    lecture's slides, which of them have boxes, the one on show and whether
+    there is a notes PDF) and shows set_ticks() on its slide list."""
+
+    WIDTH = 332
+    start = pyqtSignal(dict, list)     # the settings, the slides (window indexes)
+    closed = pyqtSignal()
+
+    def __init__(self, owner, primary_qss: str):
+        super().__init__(owner)
         from . import pdf_occlusion_dialog as D
-        self._D = D
+        self.owner = owner
         self.c = D._colors()
-        self.setWindowTitle("Generate")
-        self.setObjectName("generate")
-        self.setStyleSheet(D._window_qss(self.c) + self._qss(self.c))
-        self.slide_counts = slide_counts
-        self.chosen = None
+        self.setObjectName("generatePanel")
+        self.setFixedWidth(self.WIDTH)
+        self.setStyleSheet(self._qss(self.c))
         s = settings()
+        self.saved = s
+        self.balance, self.free_pages = None, 60
+        self.make = s.get("make") if s.get("make") in [m[0] for m in MAKES] else "occlusion"
+        self.scope, self.ticked = s.get("scope"), set()     # ticked: slides chosen one by one (scope "picked")
+        self.short = False
+        self.lecture = None
         root = QVBoxLayout(self)
-        from aqt.qt import QLayout
-        # the window always fits what the chosen output shows, no stretched gaps
-        root.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(14)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # what to make: three tiles, each a picture of the result; the account sits apart, top right
+        # the name, the account and its credits, close
         head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addSpacing(84)          # balances the account corner, so the tiles sit in the true centre
-        head.addStretch(1)
-        self.make_group = QButtonGroup(self)
-        self.make_btns = {}
-        for value, label in MAKES:
-            b = self._tile(label, _preview(value), 128, 96, 52)
-            b.setChecked(value == (s.get("make") or "occlusion"))
-            self.make_group.addButton(b)
-            self.make_btns[value] = b
-            b.toggled.connect(lambda on, v=value: on and self._set_make(v))
-            head.addWidget(b)
-        head.addStretch(1)
+        head.setContentsMargins(14, 9, 8, 9)
+        head.setSpacing(6)
+        title = QLabel("Generate")
+        title.setObjectName("genTitle")
+        self.credit_badge = QLabel()
+        self.credit_badge.setObjectName("creditBadge")
+        self.credit_badge.setFixedHeight(17)
         self.acct_btn = QToolButton()
         self.acct_btn.setObjectName("acct")
-        self.acct_btn.setIconSize(QSize(26, 26))
+        self.acct_btn.setAccessibleName("Account")
+        self.acct_btn.setIconSize(QSize(24, 24))
         self.acct_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.acct_menu = QMenu(self)
         self.acct_menu.aboutToShow.connect(self._fill_account_menu)
         self.acct_btn.setMenu(self.acct_menu)
-        self.signin_btn = QPushButton("Sign In")
-        self.signin_btn.setObjectName("secondary")
-        self.signin_btn.clicked.connect(self._sign)
-        # the account: its initial, with the credit balance in a badge under it
-        self.credit_badge = QLabel()
-        self.credit_badge.setObjectName("creditBadge")
-        self.credit_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        who = QWidget()
-        wl = QVBoxLayout(who)
-        wl.setContentsMargins(0, 0, 0, 0)
-        wl.setSpacing(3)
-        wl.addWidget(self.acct_btn, 0, Qt.AlignmentFlag.AlignHCenter)
-        wl.addWidget(self.credit_badge, 0, Qt.AlignmentFlag.AlignHCenter)
-        self._who = who
-        corner = QWidget()
-        corner.setFixedWidth(84)
-        cl = QHBoxLayout(corner)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.addStretch(1)
-        cl.addWidget(who, 0, Qt.AlignmentFlag.AlignTop)
-        cl.addWidget(self.signin_btn, 0, Qt.AlignmentFlag.AlignTop)
-        head.addWidget(corner, 0, Qt.AlignmentFlag.AlignTop)
+        x = QToolButton()
+        x.setObjectName("genClose")
+        x.setAccessibleName("Close")
+        x.setIcon(_close_icon(self.c))
+        x.setIconSize(QSize(12, 12))
+        x.setFixedSize(26, 26)
+        x.clicked.connect(self.close_panel)
+        head.addWidget(title)
+        head.addStretch(1)
+        head.addWidget(self.credit_badge)
+        head.addWidget(self.acct_btn)
+        head.addWidget(x)
         root.addLayout(head)
 
-        line = QFrame(); line.setObjectName("rule"); line.setFixedHeight(1)
-        root.addWidget(line)
+        inner = QWidget()
+        inner.setObjectName("genInner")
+        col = QVBoxLayout(inner)
+        col.setContentsMargins(14, 2, 14, 14)
+        col.setSpacing(14)
 
-        # the settings, one aligned column of labels
-        self.grid = QGridLayout()
-        self.grid.setHorizontalSpacing(14)
-        self.grid.setVerticalSpacing(12)
-        self.grid.setColumnMinimumWidth(0, self.LABEL_W)
-        self.grid.setColumnStretch(1, 1)
-        self._rows = {}
+        # what to make
+        tiles = QVBoxLayout()
+        tiles.setSpacing(8)
+        self.make_group = QButtonGroup(self)
+        self.make_btns = {}
+        for value, label, what in MAKES:
+            b = _Example(value, label, what, self.c)
+            b.setChecked(value == self.make)
+            self.make_group.addButton(b)
+            self.make_btns[value] = b
+            b.toggled.connect(lambda on, v=value: on and self._set_make(v))
+            tiles.addWidget(b)
+        col.addLayout(tiles)
 
-        self.scope_seg, self.scope_btns = self._segmented([])
-        self._add_row("scope", "Slides", self.scope_seg)
-
+        # how: each choice with a few words beside its name saying what it does
+        self._rows, self._notes = {}, {}
+        self.scope_seg, self.scope_btns = self._segmented()
+        self._add_row(col, "scope", "Slides", self.scope_seg)
         self.density_seg, self.density_btns = self._segmented(DENSITY[2], s["density"])
-        self._add_row("density", "Amount", self.density_seg)
-
+        self._add_row(col, "density", "Amount", self.density_seg)
+        styles = [v for v, _, _ in CARD_STYLES]
         self.card_seg, self.card_btns = self._segmented(
             [(v, n) for v, n, _ in CARD_STYLES],
-            s.get("card_style") if s.get("card_style") in [v for v, _, _ in CARD_STYLES] else "complete")
-        self._add_row("card_style", "Style", self.card_seg)
+            s.get("card_style") if s.get("card_style") in styles else "complete")
+        self._add_row(col, "card_style", "Style", self.card_seg)
 
-        # quiz styles: the same segmented control as the card styles; the exams
-        # each one suits are the note beside it
-        self.quiz_seg, self.quiz_btns = self._segmented(
-            [(v, n) for v, n, _ in QUIZ_STYLES],
-            s.get("quiz_style") if s.get("quiz_style") in [v for v, _, _ in QUIZ_STYLES] else "step1",
-            below=True)
-        self._add_row("quiz_style", "Style", self.quiz_seg, top=True)
+        self.quiz_style = QComboBox()
+        for v, n, _ in QUIZ_STYLES:
+            self.quiz_style.addItem(n, v)
+        self.quiz_style.setCurrentIndex(max(0, self.quiz_style.findData(s.get("quiz_style"))))
+        self.quiz_style.currentIndexChanged.connect(lambda _i: self._refresh())
+        self.exams = QLabel()
+        self.exams.setObjectName("note")
+        self.exams.setWordWrap(True)
+        self._add_row(col, "quiz_style", "Style", self.quiz_style, self.exams)
 
-        count_row = QHBoxLayout()
-        count_row.setContentsMargins(0, 0, 0, 0)
-        from aqt.qt import QSpinBox
         self.quiz_count = QSpinBox()
         self.quiz_count.setObjectName("count")
         self.quiz_count.setRange(*QUIZ_COUNT)
         self.quiz_count.setValue(int(s.get("quiz_count") or 20))
+        self.quiz_count.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.quiz_count.setFixedWidth(72)
         self.quiz_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.count_label = QLabel()
-        self.count_label.setObjectName("note")
         self.quiz_count.valueChanged.connect(lambda _v: self._refresh())
-        count_row.setSpacing(12)
-        count_row.addWidget(self.quiz_count)
-        count_row.addWidget(self.count_label, 1)
-        cw = QWidget(); cw.setLayout(count_row)
-        self._add_row("quiz_count", "Questions", cw)
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Questions"))
+        rl.addStretch(1)
+        rl.addWidget(self.quiz_count)
+        self._rows["quiz_count"] = row
+        col.addWidget(row)
 
         self.notes = QCheckBox("Use the Notes PDF")
-        self.notes.setChecked(bool(s["use_notes"]) and has_notes)
-        self._add_row("notes", "", self.notes)
-        self._has_notes = has_notes
-
-        self.custom = QPlainTextEdit()
-        self.custom.setObjectName("instructions")
-        self.custom.setPlainText(s["custom"])
-        self.custom.setFixedHeight(58)
-        self.custom.textChanged.connect(self._refresh)
-        self.custom.setFixedWidth(474)
-        self._add_row("custom", "Instructions", self.custom, top=True)
-        root.addLayout(self.grid)
+        self.notes.setChecked(bool(s["use_notes"]))
+        self._rows["notes"] = self.notes
+        col.addWidget(self.notes)
 
         # image occlusion's finer settings, folded away
         self.more_toggle = QPushButton()
         self.more_toggle.setObjectName("link")
-        self.more_toggle.setFlat(True)
-        self.more_toggle.clicked.connect(lambda: self._show_more(not self.more.isVisible()))
+        self.more_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.more_toggle.clicked.connect(lambda: self._show_more(self.more.isHidden()))
         self.more = QWidget()
-        form = QGridLayout(self.more)
+        form = QVBoxLayout(self.more)
         form.setContentsMargins(0, 0, 0, 0)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(10)
-        form.setColumnMinimumWidth(0, self.LABEL_W)
-        form.setColumnStretch(1, 1)
+        form.setSpacing(12)
         self.combos = {}
-        for r, item in enumerate(MORE):
-            form.addWidget(self._label(item[1]), r, 0)
-            form.addWidget(self._combo(item, s), r, 1)
+        for item in MORE:
+            self._add_row(form, item[0], item[1], self._combo(item, s))
         self.skip_admin = QCheckBox("Skip Title, Objective and Reference Slides")
         self.skip_admin.setChecked(bool(s["skip_admin"]))
-        form.addWidget(self.skip_admin, len(MORE), 1)
-        mrow = QHBoxLayout()
-        mrow.addSpacing(self.LABEL_W + 14)
-        mrow.addWidget(self.more_toggle)
-        mrow.addStretch(1)
-        root.addLayout(mrow)
-        root.addWidget(self.more)
+        form.addWidget(self.skip_admin)
+        col.addWidget(self.more_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        col.addWidget(self.more)
 
-        # what it uses, and go
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
-        self.usage = _CreditMeter(self.c)
-        self.topup_btn = QPushButton("Buy Credits")
-        self.topup_btn.setObjectName("secondary")
-        self.topup_btn.clicked.connect(lambda: webbrowser.open(f"{SITE}/pricing/"))
-        # the start button is a picture of what it makes, like Create Cards in the main window
+        self.custom = _Instructions(s["custom"])
+        self.custom.textChanged.connect(self._refresh)
+        col.addWidget(self.custom)
+        col.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("genScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(inner)
+        root.addWidget(scroll, 1)
+
+        # the one button says what pressing it does; under it, what that uses
+        foot = QFrame()
+        foot.setObjectName("genFoot")
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(14, 12, 14, 14)
+        fl.setSpacing(8)
         self.start_btn = QPushButton()
-        self.start_btn.setStyleSheet(primary_qss + "QPushButton{padding:0;}")
-        self.start_btn.setFixedSize(52, 36)
-        self.start_btn.setIconSize(QSize(20, 20))
-        self.start_btn.setDefault(True)
-        self.start_btn.clicked.connect(self._start)
-        foot.addWidget(self.usage, 1)
-        foot.addWidget(self.topup_btn)
-        foot.addSpacing(6)
-        foot.addWidget(self.start_btn)
-        root.addLayout(foot)
+        self.start_btn.setStyleSheet(primary_qss)
+        self.start_btn.setFixedHeight(36)
+        self.start_btn.clicked.connect(self._press)
+        self.need_label, self.left_label = QLabel(), QLabel()
+        self.need_label.setObjectName("need")
+        self.left_label.setObjectName("note")
+        cost = QHBoxLayout()
+        cost.addWidget(self.need_label)
+        cost.addStretch(1)
+        cost.addWidget(self.left_label)
+        fl.addWidget(self.start_btn)
+        fl.addLayout(cost)
+        root.addWidget(foot)
 
+        # Return belongs to Create in the window's top bar, and a click here
+        # must not take the keys from the slide
+        for b in self.findChildren(QAbstractButton):
+            if isinstance(b, QPushButton):
+                b.setAutoDefault(False)
+            if not isinstance(b, _Example):
+                b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._show_more(bool(s.get("show_more")))
-        self.balance = None
-        self.free_pages = 60
-        self._set_make(s.get("make") if s.get("make") in dict(MAKES) else "occlusion",
-                       scope=s.get("scope"))
-        self._refresh()
-        self._load_balance()
+        self._set_make(self.make)
         telemetry.watch_buttons(self, "auto_occlude")
-        # A modal window that slips behind its parent (after a trip to the browser for
-        # sign-in or pricing, say) still blocks every click while being invisible. Bring
-        # it back to the front whenever Anki becomes the active app again.
-        QApplication.instance().applicationStateChanged.connect(self._keep_in_front)
+        # back from the sign-in or pricing page: the balance may have changed
+        QApplication.instance().applicationStateChanged.connect(self._app_state)
+        self._load_balance()
 
     # --- building blocks --------------------------------------------------
     @staticmethod
     def _qss(c: dict) -> str:
+        caret = os.path.join(os.path.dirname(__file__), "caret_muted.svg").replace("\\", "/")
         return (
-            f"QDialog#generate {{ background:{c['window']}; }}"
-            f"QFrame#rule {{ background:{c['line']}; border:none; }}"
-            f"QLabel {{ color:{c['text']}; }}"
-            f"QLabel#rowLabel {{ color:{c['sub']}; }}"
-            f"QLabel#usage {{ color:{c['sub']}; }}"
-            f"QLabel#usage[short=\"true\"] {{ color:#d93025; }}"
-            f"QLabel#value {{ color:{c['text']}; }}"
-            f"QLabel#note {{ color:{c['sub']}; }}"
+            f"QFrame#generatePanel {{ background:{c['window']}; border:none; border-left:1px solid {c['line']}; }}"
+            f"QScrollArea#genScroll, QWidget#genInner {{ background:{c['window']}; border:none; }}"
+            f"QFrame#genFoot {{ background:{c['window']}; border:none; border-top:1px solid {c['line']}; }}"
+            f"QLabel, QCheckBox {{ color:{c['text']}; font-size:13px; }}"
+            f"QLabel#genTitle {{ font-size:15px; font-weight:600; }}"
+            f"QLabel#note, QLabel#need {{ color:{c['sub']}; }}"
+            f"QLabel#need[short=\"true\"] {{ color:#d93025; }}"
             f"QLabel#creditBadge {{ color:{c['accent']}; background:{c['btn']}; border:1px solid {c['accent']};"
             f" border-radius:8px; padding:0 6px; font-size:10px; font-weight:600; min-height:15px; }}"
             f"QSpinBox#count {{ background:{c['btn']}; color:{c['text']}; border:1px solid {c['btn_line']};"
             f" border-radius:7px; padding:3px 4px; min-height:24px; }}"
-            f"QToolButton#tile {{ background:{c['btn']}; color:{c['text']};"
-            f" border:1px solid {c['btn_line']}; border-radius:10px; padding:6px 4px 8px 4px; }}"
-            f"QToolButton#tile:hover {{ background:{c['btn_hover']}; }}"
-            f"QToolButton#tile:checked {{ border:2px solid {c['accent']}; padding:5px 3px 7px 3px; }}"
-            f"QToolButton#acct {{ border:none; background:transparent; padding:0; }}"
+            f"QToolButton#acct, QToolButton#genClose {{ border:none; background:transparent; padding:0; border-radius:6px; }}"
+            f"QToolButton#genClose:hover {{ background:{c['hover']}; }}"
             f"QToolButton#acct::menu-indicator {{ image:none; width:0; }}"
             f"QPushButton#link {{ border:none; background:transparent; color:{c['accent']};"
-            f" padding:0; text-align:left; }}"
+            f" padding:0; text-align:left; font-size:13px; }}"
             f"QPlainTextEdit#instructions {{ background:{c['btn']}; color:{c['text']};"
-            f" border:1px solid {c['btn_line']}; border-radius:7px; padding:4px 6px; }}"
-            f"QFrame#seg QToolButton#segBtn {{ padding:0 12px; color:{c['text']}; }}"
+            f" border:1px solid {c['btn_line']}; border-radius:7px; padding:3px 5px; font-size:13px; }}"
+            f"QPlainTextEdit#instructions:focus {{ border-color:{c['accent']}; }}"
+            f"QComboBox {{ background:{c['btn']}; color:{c['text']}; border:1px solid {c['btn_line']};"
+            f" border-radius:7px; padding:0 10px; min-height:30px; font-size:13px; }}"
+            f"QComboBox::drop-down {{ border:none; width:26px; }}"
+            f"QComboBox::down-arrow {{ image:url(\"{caret}\"); width:10px; height:10px; }}"
+            f"QFrame#seg QToolButton#segBtn {{ padding:0 4px; color:{c['text']}; font-size:13px; }}"
         )
 
-    def _tile(self, name, icon, w, h, icon_px, caption=""):
-        from aqt.qt import QToolButton, QSize
-        b = QToolButton()
-        b.setObjectName("tile")
-        b.setText(name + (f"\n{caption}" if caption else ""))
-        b.setIcon(icon)
-        b.setIconSize(QSize(icon_px, icon_px))
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        b.setCheckable(True)
-        b.setFixedSize(w, h + (16 if caption else 0))
-        if caption:
-            f = b.font(); f.setPointSizeF(max(8.5, f.pointSizeF() - 1.5)); b.setFont(f)
-        return b
-
-    def _segmented(self, options, current=None, below=False):
-        from aqt.qt import QFrame, QToolButton
-        from aqt.qt import QSizePolicy
+    def _segmented(self, options=(), current=None):
         seg = QFrame()
         seg.setObjectName("seg")
         seg.setFixedHeight(34)
-        seg.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         row = QHBoxLayout(seg)
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(2)
-        group = QButtonGroup(seg)
+        seg._row, seg._group = row, QButtonGroup(seg)
         btns = {}
-        seg._row, seg._group = row, group
         for value, label in options:
-            self._seg_add(seg, btns, value, label, value == current)
-        wrap = QWidget()
-        note = QLabel()
-        note.setObjectName("note")
-        if below:
-            # a longer description: one line under the buttons, across the column
-            wl = QVBoxLayout(wrap)
-            wl.setContentsMargins(0, 0, 0, 0)
-            wl.setSpacing(6)
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.addWidget(seg)
-            row.addStretch(1)
-            wl.addLayout(row)
-            note.setWordWrap(True)
-            wl.addWidget(note)
-        else:
-            wl = QHBoxLayout(wrap)
-            wl.setContentsMargins(0, 0, 0, 0)
-            wl.setSpacing(12)
-            wl.addWidget(seg)
-            note.setMaximumWidth(210)
-            wl.addWidget(note)
-            wl.addStretch(1)
-        wrap._seg = seg
-        wrap._note = note
-        return wrap, btns
+            self._seg_add(seg, btns, value, label, value == current, self._refresh)
+        return seg, btns
 
-    def _seg_add(self, seg, btns, value, label, checked):
-        from aqt.qt import QToolButton
+    def _seg_add(self, seg, btns, value, label, checked, on_pick):
         b = QToolButton()
         b.setObjectName("segBtn")
         b.setText(label)
         b.setCheckable(True)
         b.setFixedHeight(28)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         b.setChecked(checked)
-        b.toggled.connect(lambda on: on and self._refresh())
+        b.clicked.connect(lambda _=False: on_pick())
         seg._group.addButton(b)
         seg._row.addWidget(b)
         btns[value] = b
 
-    def _label(self, text):
-        lab = QLabel(text)
-        lab.setObjectName("rowLabel")
-        lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lab.setFixedWidth(self.LABEL_W)
-        return lab
-
-    def _add_row(self, key, label, widget, top=False):
-        r = self.grid.rowCount()
-        lab = self._label(label)
-        if top:
-            lab.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-            lab.setContentsMargins(0, 6, 0, 0)
-        self.grid.addWidget(lab, r, 0)
-        self.grid.addWidget(widget, r, 1)
-        self._rows[key] = (lab, widget)
-
-    def _show_row(self, key, on):
-        for w in self._rows[key]:
-            w.setVisible(on)
-
-    @staticmethod
-    def _picked(btns, default):
-        return next((k for k, b in btns.items() if b.isChecked()), default)
-
-    # --- window behaviour -------------------------------------------------
-    def _keep_in_front(self, state=None):
-        if self.isVisible() and (state is None or state == Qt.ApplicationState.ApplicationActive):
-            self.raise_()
-            self.activateWindow()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        QTimer.singleShot(0, self._keep_in_front)
-
-    def done(self, r):
-        try:
-            QApplication.instance().applicationStateChanged.disconnect(self._keep_in_front)
-        except (TypeError, RuntimeError):
-            pass
-        super().done(r)
-
-    def _set_make(self, make: str, scope: Optional[str] = None):
-        """Show only what applies to the chosen output."""
-        self.make = make
-        boxes, cards, quiz = make == "occlusion", make == "atomic", make == "quiz"
-        keep = scope or self._picked(self.scope_btns, None)
-        options = ([("current", "This Slide"), ("empty", "Unboxed"), ("all", "All")] if boxes
-                   else [("current", "This Slide"), ("all", "All")])
-        seg = self.scope_seg._seg
-        for b in list(self.scope_btns.values()):
-            seg._group.removeButton(b)
-            seg._row.removeWidget(b)
-            b.hide()
-            b.setParent(None)
-            b.deleteLater()
-        self.scope_btns.clear()
-        values = [v for v, _ in options]
-        pick = keep if keep in values else ("empty" if boxes else "all")
-        for value, label in options:
-            self._seg_add(seg, self.scope_btns, value, label, value == pick)
-        self._show_row("scope", not quiz)     # a quiz is always made from the whole lecture
-        self._show_row("density", boxes)
-        self._show_row("card_style", cards)
-        self._show_row("quiz_style", quiz)
-        self._show_row("quiz_count", quiz)
-        self._show_row("notes", self._has_notes and not quiz)
-        self.more_toggle.setVisible(boxes)
-        if not boxes:
-            self.more.setVisible(False)
-        if quiz and not getattr(self, "_count_touched", False):
-            # a starting point that fits the lecture: about one question per two slides
-            n = self.slide_counts.get("all", 0)
-            if n and int(settings().get("quiz_count") or 0) == DEFAULTS["quiz_count"]:
-                self.quiz_count.setValue(max(10, min(QUIZ_COUNT[1], round(n / 2))))
-        self._refresh()
-        self.adjustSize()
-
-    def _show_more(self, on: bool):
-        self.more.setVisible(on)
-        self.more_toggle.setText("Fewer Settings" if on else "More Settings")
-        self.adjustSize()
+    def _add_row(self, layout, key, label, widget, below=None):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        line = QHBoxLayout()
+        line.addWidget(QLabel(label))
+        line.addStretch(1)
+        self._notes[key] = QLabel()
+        self._notes[key].setObjectName("note")
+        line.addWidget(self._notes[key])
+        v.addLayout(line)
+        v.addWidget(widget)
+        if below is not None:
+            v.addWidget(below)
+        self._rows[key] = w
+        layout.addWidget(w)
 
     def _combo(self, item, s) -> QComboBox:
         key, _, opts = item
         c = QComboBox()
         for value, text in opts:
             c.addItem(text, value)
-        values = [v for v, _ in opts]
-        c.setCurrentIndex(values.index(s[key]) if s[key] in values else 0)
+        c.setCurrentIndex(max(0, c.findData(s[key])))
         self.combos[key] = c
         return c
 
+    @staticmethod
+    def _picked(btns, default):
+        return next((k for k, b in btns.items() if b.isChecked()), default)
+
+    # --- the slides ---------------------------------------------------------
+    def slides(self) -> list:
+        """The slides this run would use, as chosen by the buttons or by the ticks."""
+        info = self.lecture or {}
+        pages = info.get("pages", [])
+        if self.make == "quiz" or self.scope == "all":
+            return list(pages)
+        if self.scope == "picked":
+            return [i for i in pages if i in self.ticked]
+        if self.scope == "current":
+            return [info["current"]] if info else []
+        return [i for i in pages if i not in info["boxed"]]
+
+    def toggle_slide(self, row: int):
+        """A tick in the slide list was clicked."""
+        if self.make == "quiz" or row not in (self.lecture or {}).get("pages", []):
+            return
+        self.ticked = set(self.slides()) ^ {row}
+        self.scope = "picked"
+        self._scope_row()
+        self._refresh()
+
+    def _pick_scope(self):
+        self.scope = self._picked(self.scope_btns, "all")
+        self._refresh()
+
+    def _scope_row(self):
+        boxes = self.make == "occlusion"
+        options = ([("current", "This Slide"), ("empty", "Unboxed"), ("all", "All")] if boxes
+                   else [("current", "This Slide"), ("all", "All")])
+        if self.scope != "picked" and self.scope not in dict(options):
+            self.scope = "empty" if boxes else "all"
+        seg = self.scope_seg
+        if list(self.scope_btns) != [v for v, _ in options]:
+            for b in self.scope_btns.values():
+                seg._group.removeButton(b)
+                seg._row.removeWidget(b)
+                b.hide()
+                b.deleteLater()
+            self.scope_btns.clear()
+            for value, label in options:
+                self._seg_add(seg, self.scope_btns, value, label, False, self._pick_scope)
+        seg._group.setExclusive(False)       # ticked by hand: none of them is on
+        for v, b in self.scope_btns.items():
+            b.setChecked(v == self.scope)
+        seg._group.setExclusive(True)
+
+    def slides_changed(self):
+        """The slide on show, its boxes or the lecture changed."""
+        before = self.lecture
+        self.lecture = self.owner.generate_slides()
+        if self.lecture is None:
+            self.close_panel()
+            return
+        if before is None or before["pages"] != self.lecture["pages"]:
+            if self.scope == "picked":
+                self.scope = None
+            self._set_make(self.make)
+        else:
+            self._refresh()
+
+    # --- what is shown ------------------------------------------------------
+    def _set_make(self, make: str):
+        """Show only what applies to the chosen output."""
+        self.make = make
+        if self.lecture is None:
+            self.lecture = self.owner.generate_slides()
+        boxes, quiz = make == "occlusion", make == "quiz"
+        self._scope_row()
+        for key, on in (("scope", not quiz),     # a quiz is always made from the whole lecture
+                        ("density", boxes), ("card_style", make == "atomic"),
+                        ("quiz_style", quiz), ("quiz_count", quiz),
+                        ("notes", bool((self.lecture or {}).get("notes")) and not quiz)):
+            self._rows[key].setVisible(on)
+        self.more_toggle.setVisible(boxes)
+        if not boxes:
+            self._show_more(False)
+        if quiz and int(settings().get("quiz_count") or 0) == DEFAULTS["quiz_count"]:
+            # a starting point that fits the lecture: about one question per two slides
+            n = len((self.lecture or {}).get("pages", []))
+            self.quiz_count.setValue(max(10, min(QUIZ_COUNT[1], round(n / 2))))
+        self._refresh()
+
+    def _show_more(self, on: bool):
+        self.more.setVisible(on)
+        self.more_toggle.setText("Fewer Settings" if on else "More Settings")
+
+    def _refresh(self):
+        if not hasattr(self, "left_label") or not self.lecture:
+            return
+        a, b = account(), self.balance or {}
+        signed = bool(a.get("token"))
+        left = _credits_left(b) if signed else None
+        self.acct_btn.setVisible(signed)
+        if signed:
+            self.acct_btn.setIcon(_initial_icon(a.get("email") or "", self.c, 24))
+        self.credit_badge.setVisible(left is not None)
+        if left is not None:
+            self.credit_badge.setText(f"{left:,}")
+            self.credit_badge.setToolTip(f"{left:,} credits")
+
+        make, quiz = self.make, self.make == "quiz"
+        chosen, total = self.slides(), len(self.lecture["pages"])
+        n, q = len(chosen), self.quiz_count.value()
+        self.owner.set_ticks(None if quiz else set(chosen), self.lecture["pages"])
+        costs = b.get("credit_costs") or {}
+        # one balance: a credit per slide for boxes or cards, two per quiz question
+        need = q * int(costs.get("question", 2)) if quiz else n * int(costs.get("slide", 1))
+        self.short = signed and left is not None and need > left
+
+        old = len([i for i in chosen if i in self.lecture["boxed"]]) if make == "occlusion" else 0
+        self._notes["scope"].setText(
+            f"{n:,} of {total:,}" + (", replaces boxes" + (f" on {old:,}" if old < n else "") if old else ""))
+        self._notes["density"].setText({"fewer": "Main labels only", "balanced": "Recommended",
+                                        "more": "Every label and fact"}
+                                       .get(self._picked(self.density_btns, "balanced"), ""))
+        self._notes["card_style"].setText({"complete": "All key facts", "essentials": "High-yield only",
+                                           "scratch": "Starts with definitions"}
+                                          .get(self._picked(self.card_btns, "complete"), ""))
+        style = self.quiz_style.currentData()
+        self.exams.setText({v: e for v, _n, e in QUIZ_STYLES}.get(style, ""))
+        own = quiz and style == "custom"       # the one style that is nothing without them
+        self.custom.setPlaceholderText("Instructions" if own else "Instructions (Optional)")
+
+        self.need_label.setText(f"{need:,} credit{'s' if need != 1 else ''}")
+        self.need_label.setProperty("short", self.short)
+        self.need_label.style().unpolish(self.need_label)
+        self.need_label.style().polish(self.need_label)
+        self.left_label.setText(f"{self.free_pages:,} free credits" if not signed
+                                else f"{left:,} left" if left is not None else "")
+
+        what = "Make Boxes" if make == "occlusion" else "Make Cards"
+        self.start_btn.setText(
+            "Sign In" if not signed else "Buy Credits" if self.short
+            else f"Make {q:,} Questions" if quiz else what if not n
+            else f"{what} on This Slide" if self.scope == "current"
+            else f"{what} on {n:,} Slide{'s' if n != 1 else ''}")
+        missing = own and not self.custom.toPlainText().strip()
+        self.start_btn.setEnabled(not signed or self.short or (n > 0 and not missing))
+
     # --- account ----------------------------------------------------------
+    def _app_state(self, state):
+        if state == Qt.ApplicationState.ApplicationActive:
+            self._load_balance()
+
     def _load_balance(self):
+        def alive(then):
+            def go(res, err):
+                try:
+                    then(res, err)
+                except RuntimeError:      # closed before the answer came
+                    pass
+            return go
         a = account()
         if not a.get("token"):
-            # how many pages a new account gets is the server's to say
-            in_background(lambda: call("/v1/health", timeout=10), self._got_health)
+            # how many credits a new account gets is the server's to say
+            in_background(lambda: call("/v1/health", timeout=10), alive(self._got_health))
             return
-        in_background(lambda: call("/v1/me", token=a["token"], timeout=20), self._got_balance)
+        in_background(lambda: call("/v1/me", token=a["token"], timeout=20), alive(self._got_balance))
 
     def _got_health(self, res, err):
         if not err and isinstance(res, dict) and (res.get("free_credits") or res.get("free_pages")):
@@ -1394,81 +1416,28 @@ class AutoOccludeDialog(QDialog):
         else:
             # kept on the window: Qt only holds a weak reference to the
             # timer's slot, so an unreferenced SignIn would never poll
-            self._signin = SignIn(self, lambda: (self._refresh(), self._load_balance()))
+            self._signin = SignIn(self.owner, self._signed_in)
             self._signin.start()
 
-    # --- state ------------------------------------------------------------
-    def _refresh(self):
-        if not hasattr(self, "start_btn"):
-            return
-        a = account()
-        signed = bool(a.get("token"))
-        b = self.balance or {}
-        self._who.setVisible(signed)
-        self.signin_btn.setVisible(not signed)
-        bal = _credits_left(b) if signed else None
-        self.credit_badge.setVisible(bal is not None)
-        if bal is not None:
-            self.credit_badge.setText(f"{bal:,}")
-            self.credit_badge.setToolTip(f"{bal:,} credits")
-        if signed:
-            self.acct_btn.setIcon(_initial_icon(a.get("email") or "", self.c))
-        make = getattr(self, "make", "occlusion")
-        scope = "all" if make == "quiz" else self._picked(self.scope_btns, "all")
-        n = self.slide_counts.get(scope, 0)
-        q = self.quiz_count.value()
-        costs = b.get("credit_costs") or {}
-        # one balance: a credit per slide for boxes or cards, two per quiz question
-        need = q * int(costs.get("question", 2)) if make == "quiz" else n * int(costs.get("slide", 1))
-        left = _credits_left(b) if signed else None
-        short = signed and left is not None and need > left
-        replaces = make == "occlusion" and scope == "all" and self.slide_counts.get("empty", n) < n
-        if not signed:
-            self.usage.set(need, None, free=self.free_pages)
-        else:
-            self.usage.set(need, left, suffix=", replaces your boxes" if replaces else "")
-        self.count_label.setText(f"{need:,} credits" if make == "quiz" else "")
-        self._captions(make, scope)
-        self.topup_btn.setVisible(short)
-        names = {"occlusion": "Make Boxes", "atomic": "Make Cards", "quiz": "Make Quiz"}
-        self.start_btn.setIcon(_go_icon(20))
-        self.start_btn.setAccessibleName(names[make])
-        self.start_btn.setToolTip(names[make])
-        custom_missing = (make == "quiz" and self._picked(self.quiz_btns, "step1") == "custom"
-                          and not self.custom.toPlainText().strip())
-        self.start_btn.setEnabled(signed and n > 0 and not short and not custom_missing)
+    def _signed_in(self):
+        try:
+            self._refresh()
+            self._load_balance()
+        except RuntimeError:          # the panel was closed meanwhile
+            pass
 
-    def _captions(self, make: str, scope: str):
-        """A few words beside each choice saying what the chosen option does."""
-        n_all = self.slide_counts.get("all", 0)
-        n_empty = self.slide_counts.get("empty", 0)
-        slides = {
-            "current": "This slide only",
-            "empty": f"{n_empty} slide{'s' if n_empty != 1 else ''} without boxes",
-            "all": (f"All {n_all} slides, replaces boxes" if make == "occlusion"
-                    else f"All {n_all} slides"),
-        }
-        amount = {
-            "fewer": "Main labels only",
-            "balanced": "Recommended",
-            "more": "Every label and fact",
-        }
-        styles = {
-            "complete": "All key facts",
-            "essentials": "High-yield only",
-            "scratch": "Starts with definitions",
-        }
-        self.scope_seg._note.setText(slides.get(scope, ""))
-        self.density_seg._note.setText(amount.get(self._picked(self.density_btns, "balanced"), ""))
-        self.card_seg._note.setText(styles.get(self._picked(self.card_btns, "complete"), ""))
-        exams = {v: e for v, _n, e in QUIZ_STYLES}
-        self.quiz_seg._note.setText(exams.get(self._picked(self.quiz_btns, "step1"), ""))
-
-    def _start(self):
+    # --- go, or close -------------------------------------------------------
+    def _press(self):
         if not account().get("token"):
             self._sign()
-            return
-        self._accept()
+        elif self.short:
+            webbrowser.open(f"{SITE}/pricing/")
+        else:
+            s, chosen = self._gather(), self.slides()
+            # ticks are for one run, so what is remembered is never "picked"
+            run = dict(s, scope="all" if self.make == "quiz" else self.scope)
+            self._leave(s)
+            self.start.emit(run, chosen)
 
     def _gather(self) -> dict:
         s = {k: c.currentData() for k, c in self.combos.items()}
@@ -1476,22 +1445,45 @@ class AutoOccludeDialog(QDialog):
         s["skip_admin"] = self.skip_admin.isChecked()
         s["custom"] = self.custom.toPlainText().strip()[:1000]
         s["use_notes"] = self.notes.isChecked()
-        s["scope"] = "all" if getattr(self, "make", "") == "quiz" else self._picked(self.scope_btns, "all")
-        s["show_more"] = self.more.isVisible()
-        s["make"] = getattr(self, "make", "occlusion")
+        s["scope"] = (self.saved.get("scope") if self.make == "quiz"
+                      else "empty" if self.scope == "picked" else self.scope)
+        s["show_more"] = not self.more.isHidden()
+        s["make"] = self.make
         s["card_style"] = self._picked(self.card_btns, "complete")
-        s["quiz_style"] = self._picked(self.quiz_btns, "step1")
+        s["quiz_style"] = self.quiz_style.currentData()
         s["quiz_count"] = self.quiz_count.value()
         return s
 
-    def _accept(self):
-        self.chosen = self._gather()
-        save_settings({**settings(), **self.chosen})
-        self.accept()
+    def _leave(self, s: dict):
+        save_settings({**settings(), **s})
+        try:
+            QApplication.instance().applicationStateChanged.disconnect(self._app_state)
+        except (TypeError, RuntimeError):
+            pass
 
-    def reject(self):
-        save_settings({**settings(), **self._gather()})
-        super().reject()
+    def keyPressEvent(self, e):
+        # Esc closes the panel, not the whole window
+        if e.key() == Qt.Key.Key_Escape:
+            self.close_panel()
+        else:
+            super().keyPressEvent(e)
+
+    def close_panel(self):
+        self._leave(self._gather())
+        self.closed.emit()
+
+
+def _close_icon(c: dict):
+    pm = QPixmap(24, 24)
+    pm.setDevicePixelRatio(2)
+    pm.fill(QColor(0, 0, 0, 0))
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(c["icon"]), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(2.5, 2.5), QPointF(9.5, 9.5))
+    p.drawLine(QPointF(9.5, 2.5), QPointF(2.5, 9.5))
+    p.end()
+    return QIcon(pm)
 
 
 # ------------------------------------------------------------------ the run
