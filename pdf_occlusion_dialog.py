@@ -913,6 +913,9 @@ class PDFOcclusionDialog(QDialog):
             restored += 1
 
         if restored:
+            # saving takes the slide on show from the canvas, which still has
+            # it as it was before its boxes came back
+            self._show_page()
             self._persist_sessions()
         return restored
 
