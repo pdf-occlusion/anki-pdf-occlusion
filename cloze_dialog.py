@@ -32,7 +32,7 @@ from aqt.qt import (
     QPlainTextEdit, QLineEdit, QFrame, QPropertyAnimation, QEasingCurve,
     QPoint, QRect, Qt, QShortcut, QKeySequence, QTextCursor, QTimer,
     QScrollArea, QEvent, QGraphicsOpacityEffect, QSizePolicy, QMenu,
-    QApplication, QToolButton, QButtonGroup, pyqtSignal,
+    QApplication, QToolButton, QButtonGroup, QPainter, QPointF, pyqtSignal,
 )
 from . import card_builder, slide_text
 
@@ -54,6 +54,7 @@ QPlainTextEdit {{
     background: rgba(127,127,127,0.06);
 }}
 QPlainTextEdit:focus {{ border: 1px solid {_PURPLE}; }}
+QPlainTextEdit[ready="true"] {{ border: 1px dashed {_PURPLE}; }}
 QPlainTextEdit[drop="true"] {{
     border: 1px solid {_PURPLE}; background: rgba(131,110,170,0.18);
 }}
@@ -249,6 +250,49 @@ class ClozeColumn(QWidget):
 
 # ----------------------------------------------------------------- composer
 
+class _Grip(QLabel):
+    """The handle that says the selection can be dragged, and drags it."""
+
+    def __init__(self, canvas):
+        super().__init__("Drag")
+        self._canvas = canvas
+        self._from: Optional[QPoint] = None
+        self.dragging = False
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.palette().color(self.foregroundRole()))
+        for col in (0, 1):
+            for row in (-1, 0, 1):
+                p.drawEllipse(QPointF(10 + col * 4.5, self.height() / 2 + row * 4.5),
+                              1.3, 1.3)
+        p.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._from = event.globalPosition().toPoint()
+
+    def mouseMoveEvent(self, event):
+        if self._from is None:
+            return
+        pos = event.globalPosition().toPoint()
+        if not self.dragging and (pos - self._from).manhattanLength() < 4:
+            return
+        self.dragging = True
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._canvas.words_sliding.emit(pos)
+
+    def mouseReleaseEvent(self, event):
+        was, self.dragging, self._from = self.dragging, False, None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        if was:
+            self._canvas.words_dropped.emit(event.globalPosition().toPoint())
+
+
 class WordBar(QFrame):
     """The buttons beside a selection on the slide: what to make of it."""
 
@@ -261,6 +305,8 @@ class WordBar(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(2)
+        self.grip = _Grip(canvas)
+        row.addWidget(self.grip)
         self.btns = {}
         for key, label in (("cloze", "Cloze"), ("front", "Front"), ("back", "Back")):
             b = QToolButton()
@@ -276,6 +322,8 @@ class WordBar(QFrame):
         self.setStyleSheet(
             f"QFrame#wordBar {{ background:{colors['window']};"
             f" border:1px solid {colors['line']}; border-radius:8px; }}"
+            f"QLabel {{ border-radius:6px; padding:5px 9px 5px 21px; font-size:12px;"
+            f" font-weight:600; color:white; background:{_PURPLE}; }}"
             f"QToolButton {{ border:none; border-radius:6px; padding:5px 10px;"
             f" font-size:12px; color:{colors['text']}; background:transparent; }}"
             f"QToolButton:hover {{ background:{colors['hover']}; }}")
@@ -351,7 +399,7 @@ class ClozeComposer(QWidget):
 
         self._text = QPlainTextEdit()
         self._text.setMinimumHeight(120)
-        self._text.setPlaceholderText("Select on the Slide, or Type")
+        self._text.setPlaceholderText("Drag Words Here From the Slide")
         root.addWidget(self._text, stretch=1)
         self._front, self._back = QPlainTextEdit(), QPlainTextEdit()
         for field, name in ((self._front, "Front"), (self._back, "Back")):
@@ -367,7 +415,7 @@ class ClozeComposer(QWidget):
         # The button sits on the hint's line rather than getting a row of its
         # own: it belongs to the editor above, and the panel has no height to
         # spare before the Add button starts crowding Create All Cards.
-        self._slide_text_btn = QPushButton("Slide Text")
+        self._slide_text_btn = QPushButton("Add All Text")
         self._slide_text_btn.setObjectName("clozeSlideText")
         self._slide_text_btn.setAutoDefault(False)
         self._slide_text_btn.setDefault(False)
@@ -502,6 +550,14 @@ class ClozeComposer(QWidget):
                            ("back", self._back)):
             if bool(field.property("drop")) != (key == target):
                 field.setProperty("drop", key == target)
+                field.style().unpolish(field)
+                field.style().polish(field)
+
+    def show_ready(self, on: bool):
+        """Mark the boxes that would take the words selected on the slide."""
+        for field in (self._text, self._front, self._back):
+            if bool(field.property("ready")) != on:
+                field.setProperty("ready", on)
                 field.style().unpolish(field)
                 field.style().polish(field)
 

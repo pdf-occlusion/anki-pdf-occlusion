@@ -393,42 +393,59 @@ def _paint_detect(p, art, t, k):
 
 
 def _paint_cloze(p, art, t, k):
-    s = _slide_rect(art)
+    """Words are selected on the slide, slid into the panel, and hidden there."""
+    s = art.adjusted(8, 14, -62, -14)
+    panel = QRectF(s.right() + 8, s.y(), 46, s.height())
     _slide(p, s, k)
-    _bar(p, _u(s, *_TITLE), k.title)
-    words = [[.14, .22, .12, .18], [.20, .12, .26], [.16, .24]]
-    target = (0, 1)
-    m = _io(_ph(t, .22, .44)) * (1 - _io(_ph(t, .82, .96)))
-    h = .085
-    for row, ws in enumerate(words):
-        x = .08
-        y = .34 + row * .19
-        for col, w in enumerate(ws):
-            r = _u(s, x, y, w, h)
-            if (row, col) == target:
-                _bar(p, _scaled(r, 1 - .25 * m), _a(k.bar, 1 - m))
-                if m > 0:
-                    cy = r.center().y()
-                    hh = r.height() * 1.9 / 2
-                    spread = 2.5 * (1 - m)
-                    pen = QPen(_a(k.accent, m), 1.4, Qt.PenStyle.SolidLine,
-                               Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-                    p.setPen(pen)
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    lx, rx = r.left() + spread, r.right() - spread
-                    p.drawPolyline(QPolygonF([QPointF(lx + 3, cy - hh), QPointF(lx, cy - hh),
-                                              QPointF(lx, cy + hh), QPointF(lx + 3, cy + hh)]))
-                    p.drawPolyline(QPolygonF([QPointF(rx - 3, cy - hh), QPointF(rx, cy - hh),
-                                              QPointF(rx, cy + hh), QPointF(rx - 3, cy + hh)]))
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(_a(k.accent, m))
-                    for d in (-1, 0, 1):
-                        dm = _ph(t, .36 + (d + 1) * .04, .44 + (d + 1) * .04)
-                        p.setBrush(_a(k.accent, min(m, dm)))
-                        p.drawEllipse(QPointF(r.center().x() + d * 4.2, cy), 1.25, 1.25)
-            else:
-                _bar(p, r, k.bar)
-            x += w + .035
+    fade = 1 - _ph(t, .90, .99)
+    drop = _ph(t, .60, .68)
+    _rrect(p, panel.adjusted(.5, .5, -.5, -.5), 4, k.btn, k.btn_line)
+    over = _ph(t, .50, .56) * (1 - _ph(t, .62, .70))
+    if over > 0:
+        _rrect(p, panel.adjusted(.5, .5, -.5, -.5), 4, _a(k.band, over),
+               _a(k.accent, over), 1.4)
+    _bar(p, _u(s, .10, .12, .44, .08), k.title)
+    for x, y, w in ((.10, .36, .30), (.10, .56, .22), (.36, .56, .20),
+                    (.60, .56, .26), (.10, .76, .42)):
+        _bar(p, _u(s, x, y, w, .08), k.bar)
+    # the selection, swept across two words
+    a, b = _up(s, .34, .60), _up(s, .88, .60)
+    sweep = _io(_ph(t, .14, .30))
+    if sweep > 0:
+        r = _u(s, .34, .52, .54 * sweep, .16)
+        _rrect(p, r, 2, _a(QColor(131, 110, 170, 85), fade * (1 - drop)))
+    # its text on the way to the panel
+    grab, to = _up(s, .62, .60), panel.center()
+    move = _io(_ph(t, .40, .58))
+    tag = _ph(t, .40, .44) * (1 - drop)
+    at = _lerp_pt(grab, to, move)
+    if tag > 0:
+        _rrect(p, QRectF(at.x() - 13, at.y() - 5, 26, 10), 3, _a(k.accent, tag))
+    # the line in the panel, with those words hidden
+    if drop > 0:
+        al = drop * fade
+        x, y = panel.x() + 6, panel.center().y()
+        _bar(p, QRectF(x, y - 13, 32, 5), _a(k.bar if not k.night else k.sub, al))
+        sc, pa = _pop(_ph(t, .62, .76))
+        if pa > 0:
+            blank = _scaled(QRectF(x, y - 3, 30, 12), sc)
+            _rrect(p, blank, 3, _a(k.accent, pa * fade))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_a(QColor(255, 255, 255), pa * fade))
+            for d in (-1, 0, 1):
+                p.drawEllipse(blank.center() + QPointF(d * 5, 0), 1.2, 1.2)
+    home = _up(s, .30, 1.05)
+    if t < .14:
+        cur = _lerp_pt(home, a, _io(_ph(t, .0, .12)))
+    elif t < .32:
+        cur = _lerp_pt(a, b, sweep)
+    elif t < .40:
+        cur = _lerp_pt(b, grab, _io(_ph(t, .32, .38)))
+    else:
+        cur = at + QPointF(8, 10) * _io(_ph(t, .64, .76))
+    down = max(_ph(t, .12, .14) * (1 - _ph(t, .30, .32)),
+               _ph(t, .38, .40) * (1 - _ph(t, .59, .61)))
+    _cursor(p, cur, fade * (1 - _ph(t, .78, .86)), down)
 
 
 def _paint_auto(p, art, t, k):
@@ -812,7 +829,7 @@ LABELS = {
 # shown as a second, smaller line.
 _LIVE_TIP = {"create"}
 
-_PERIOD = {"auto": 4.5, "mode_ao": 3.6, "mode_oa": 3.6, "text": 3.8, "create": 3.0, "zoom": 2.8, "slides": 3.0,
+_PERIOD = {"auto": 4.5, "mode_ao": 3.6, "mode_oa": 3.6, "text": 3.8, "cloze": 4.4, "create": 3.0, "zoom": 2.8, "slides": 3.0,
            "prev": 3.0, "next": 3.0, "undo": 3.2, "show_all": 3.0}
 
 

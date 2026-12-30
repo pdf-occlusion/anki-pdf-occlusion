@@ -139,6 +139,7 @@ _MODE_LABELS = {"ao": "AO", "oa": "OA"}
 _ANNOT_BG   = QColor(255, 255, 255)
 _ANNOT_FG   = QColor(20, 20, 20)
 _WORD_SEL = QColor(131, 110, 170, 85)     # selected slide text
+_WORD_LINE = QColor(110, 90, 168, 200)
 _ANNOT_HINT = QColor(131, 110, 170, 150)   # outline, only while the Text tool is up
 
 
@@ -1800,10 +1801,11 @@ class OcclusionCanvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(band)
 
+        p.setPen(QPen(_WORD_LINE, 1))
+        p.setBrush(_WORD_SEL)
         for x0, y0, x1, y1 in slide_text.highlight(self._word_lines, self._word_sel):
-            p.fillRect(QRectF(x0 * self._disp, y0 * self._disp,
-                              (x1 - x0) * self._disp, (y1 - y0) * self._disp),
-                       _WORD_SEL)
+            p.drawRect(QRectF(x0 * self._disp, y0 * self._disp,
+                              (x1 - x0) * self._disp, (y1 - y0) * self._disp))
 
         # what each crop's cards will show, outlined as it was dragged
         pen = QPen(_SCAN_BORDER, 2)

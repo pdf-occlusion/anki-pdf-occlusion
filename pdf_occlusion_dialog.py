@@ -2502,6 +2502,7 @@ class PDFOcclusionDialog(QDialog):
     def _load_words(self):
         """Give the canvas this slide's text to select from, while it can."""
         self._word_bar.hide()
+        self._cloze.show_ready(False)
         if self._canvas.tool() != "words" or not self._pages:
             return
         idx = self._page_index
@@ -2521,11 +2522,14 @@ class PDFOcclusionDialog(QDialog):
         if self._canvas.word_selection()[1]:
             self._word_bar.show_by(self._canvas.words_rect(),
                                    self._cloze.actions(), _colors())
+            self._cloze.show_ready(True)
         else:
             self._word_bar.hide()
+            self._cloze.show_ready(False)
 
     def _on_words_sliding(self, pos):
-        self._word_bar.hide()
+        if not self._word_bar.grip.dragging:    # hidden, it would lose the drag
+            self._word_bar.hide()
         self._cloze.sliding(pos)
 
     def _on_words_dropped(self, pos):
@@ -2616,7 +2620,7 @@ class PDFOcclusionDialog(QDialog):
         return {"page": idx, "label": self._slide_label_for(idx)}
 
     def cloze_slide_text(self, page: Optional[int] = None) -> str:
-        """The text printed on a slide, for the composer's Slide Text button.
+        """The text printed on a slide, for the composer's Add All Text button.
 
         Empty string when the slide has none to give (a scanned image, or a
         PDF pdfium cannot read text out of) — the composer says so."""
