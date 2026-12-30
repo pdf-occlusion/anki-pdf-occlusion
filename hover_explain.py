@@ -393,7 +393,7 @@ def _paint_detect(p, art, t, k):
 
 
 def _paint_cloze(p, art, t, k):
-    """Words are selected on the slide, slid into the panel, and hidden there."""
+    """Words are selected on the slide and slid into the panel."""
     s = art.adjusted(8, 14, -62, -14)
     panel = QRectF(s.right() + 8, s.y(), 46, s.height())
     _slide(p, s, k)
@@ -421,19 +421,10 @@ def _paint_cloze(p, art, t, k):
     at = _lerp_pt(grab, to, move)
     if tag > 0:
         _rrect(p, QRectF(at.x() - 13, at.y() - 5, 26, 10), 3, _a(k.accent, tag))
-    # the line in the panel, with those words hidden
+    # the words, in the panel
     if drop > 0:
-        al = drop * fade
-        x, y = panel.x() + 6, panel.center().y()
-        _bar(p, QRectF(x, y - 13, 32, 5), _a(k.bar if not k.night else k.sub, al))
-        sc, pa = _pop(_ph(t, .62, .76))
-        if pa > 0:
-            blank = _scaled(QRectF(x, y - 3, 30, 12), sc)
-            _rrect(p, blank, 3, _a(k.accent, pa * fade))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_a(QColor(255, 255, 255), pa * fade))
-            for d in (-1, 0, 1):
-                p.drawEllipse(blank.center() + QPointF(d * 5, 0), 1.2, 1.2)
+        _bar(p, QRectF(panel.x() + 8, panel.center().y() - 2.5, 30, 5),
+             _a(k.accent, drop * fade))
     home = _up(s, .30, 1.05)
     if t < .14:
         cur = _lerp_pt(home, a, _io(_ph(t, .0, .12)))

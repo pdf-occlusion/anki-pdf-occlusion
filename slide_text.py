@@ -7,9 +7,7 @@ assets/make/slidetext.js is the same code; keep the two in step.
 """
 import re
 
-_CLOZE = re.compile(r"\{\{c\d+::(.*?)(?:::[^}]*)?\}\}", re.DOTALL)
 _BULLET = re.compile(r"^[^\w\s()\[\]\"'“‘+±<>=≤≥~$#&@%/\\]+$|^o$")
-_END = ",.;:!?"
 
 
 def _dist(w: tuple, x: float, y: float) -> tuple:
@@ -101,44 +99,6 @@ def _continues(prev: list, line: list) -> bool:
     return -0.5 * h < s[1] - p[3] < 1.3 * h and s[0] <= p[2] and s[2] >= p[0]
 
 
-def sentence(lines: list, sel: list) -> tuple:
-    """(text, start, end): the whole of the lines a selection is on, wrapped
-    lines rejoined and bullets left out, and where the selection is in it."""
-    ids: list = []
-    for li, _wi in sel:
-        if li not in ids:
-            ids.append(li)
-    while ids[0] > 0 and _continues(lines[ids[0] - 1], lines[ids[0]]):
-        ids.insert(0, ids[0] - 1)
-    while (ids[-1] + 1 < len(lines) and ids[-1] + 1 not in ids
-           and _continues(lines[ids[-1]], lines[ids[-1] + 1])):
-        ids.append(ids[-1] + 1)
-    chosen = set(sel)
-    text, start, end, prev = "", None, 0, None
-    for li in ids:
-        line = lines[li]
-        for wi in range(_body(line), len(line)):
-            if text:
-                same = wi > _body(line) or (prev is not None and _continues(lines[prev], line))
-                text += " " if same else "\n"
-            if (li, wi) in chosen and start is None:
-                start = len(text)
-            text += line[wi][0]
-            if (li, wi) in chosen:
-                end = len(text)
-        prev = li
-    if start is None:           # only a bullet was selected
-        return text, 0, 0
-    # the blank is the words, not the punctuation round them
-    while end > start + 1 and text[end - 1] in _END:
-        end -= 1
-    if text[end - 1] == ")" and "(" not in text[start:end] and end > start + 1:
-        end -= 1
-    if text[start] == "(" and ")" not in text[start:end] and end > start + 1:
-        start += 1
-    return text, start, end
-
-
 def selected_text(lines: list, sel: list) -> str:
     """The selected words themselves, as they read."""
     out, prev = "", None
@@ -151,64 +111,6 @@ def selected_text(lines: list, sel: list) -> str:
         out += lines[li][wi][0]
         prev = li
     return out
-
-
-def _unmarked(text: str) -> tuple:
-    """A cloze's text without its markers: (plain, where each character is in
-    `text`, whether it is already in a blank)."""
-    plain, at, hidden, pos = "", [], [], 0
-    for m in _CLOZE.finditer(text):
-        for i in range(pos, m.start()):
-            plain += text[i]; at.append(i); hidden.append(False)
-        for i in range(m.start(1), m.end(1)):
-            plain += text[i]; at.append(i); hidden.append(True)
-        pos = m.end()
-    for i in range(pos, len(text)):
-        plain += text[i]; at.append(i); hidden.append(False)
-    return plain, at, hidden
-
-
-def _is_word(ch: str) -> bool:
-    return ch.isalnum() or ch == "_"
-
-
-def cloze_into(existing: str, text: str, start: int, end: int, n: int) -> tuple:
-    """Blank a selection (from sentence()) in the editor's text, as cloze n.
-
-    Returns (new text, what happened): "cloze" when something was blanked,
-    "text" when a whole line went in with nothing blanked yet, "hidden" when
-    it already is, "" when there was nothing to do."""
-    if end <= start:
-        return existing, ""
-    whole = not any(_is_word(c) for c in text[:start] + text[end:])
-    plain, at, hidden = _unmarked(existing)
-    found, seen = -1, False
-    p = plain.find(text)
-    if p >= 0:
-        found = p + start
-        if any(hidden[found:p + end]):
-            return existing, "hidden"
-    elif whole:
-        # a label or a word on its own: blank it where the card says it
-        phrase, i = text[start:end], -1
-        while found < 0:
-            i = plain.find(phrase, i + 1)
-            if i < 0:
-                break
-            j = i + len(phrase)
-            if (i and _is_word(plain[i - 1])) or (j < len(plain) and _is_word(plain[j])):
-                continue
-            if any(hidden[i:j]):
-                seen = True
-            else:
-                found = i
-        if found < 0 and seen:
-            return existing, "hidden"
-    if found >= 0:
-        a, b = at[found], at[found + end - start - 1] + 1
-        return existing[:a] + "{{c%d::%s}}" % (n, existing[a:b]) + existing[b:], "cloze"
-    new = text if whole else "%s{{c%d::%s}}%s" % (text[:start], n, text[start:end], text[end:])
-    return append(existing, new), "text" if whole else "cloze"
 
 
 def append(existing: str, text: str) -> str:

@@ -8,8 +8,7 @@ Ctrl+Shift+V opens the panel, you type the fact, wrap the bit to test, and
 Ctrl+Return files it.
 
 While the panel is open the slide's own words can be selected: slide them
-into the panel, or use the buttons beside the selection. Blanking a few words
-brings the whole line they are in (slide_text.py).
+into the panel, or use the buttons beside the selection.
 
 The panel takes the top half of the window's height and no more, so the
 Add button never crowds Create All Cards below it. Both halves live inside
@@ -515,20 +514,11 @@ class ClozeComposer(QWidget):
         if not sel or action not in self.actions():
             return
         self._set_kind("cloze" if action == "cloze" else "basic")
-        if action == "cloze":
-            field = self._text
-            existing = field.toPlainText()
-            new, what = slide_text.cloze_into(
-                existing, *slide_text.sentence(lines, sel),
-                card_builder.next_cloze_number(existing))
-            if what == "hidden":
-                self._say("Already hidden", ok=False)
-            elif what == "text":
-                self._say("Now select what to hide")
-        else:
-            field = self._front if action == "front" else self._back
-            new = slide_text.append(field.toPlainText(),
-                                    slide_text.selected_text(lines, sel))
+        # just the words, nothing hidden: what to cloze is the user's choice
+        field = {"cloze": self._text, "front": self._front,
+                 "back": self._back}[action]
+        new = slide_text.append(field.toPlainText(),
+                                slide_text.selected_text(lines, sel))
         canvas.clear_words()
         if new != field.toPlainText():
             cur = field.textCursor()        # through the cursor, so Ctrl+Z undoes it
