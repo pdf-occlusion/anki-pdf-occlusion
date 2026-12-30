@@ -595,8 +595,19 @@ def _split_regions(boxes: list[dict]) -> list[list[dict]]:
 #
 # Keep this string byte-identical to what add_viewbox() produces, or
 # every existing note will look "changed" on the next run and be rewritten.
-def _svg(W: int, H: int, rects: list[str]) -> bytes:
+def _svg(W: int, H: int, rects: list[str], crop: Optional[tuple] = None) -> bytes:
     body = "\n  ".join(r for r in rects if r)
+    if crop:
+        # The shapes stay in the slide's own pixels and only the window onto
+        # them moves, so a cropped mask still says where its boxes are on the
+        # slide. data-slide is the whole slide's size, for note_recovery.
+        x, y, w, h = crop
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"'
+            f' viewBox="{x} {y} {w} {h}" preserveAspectRatio="none"'
+            f' data-slide="{W} {H}">\n'
+            f'  {body}\n</svg>'
+        ).encode("utf-8")
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}"'
         f' viewBox="0 0 {W} {H}" preserveAspectRatio="none">\n'
@@ -613,6 +624,9 @@ def _color_str(color: tuple) -> str:
 # highlight_color). The highlight stroke is derived (darker highlight).
 _DEFAULT_MASK_COLOR = (120, 120, 120)
 _DEFAULT_HIGHLIGHT_COLOR = (131, 110, 170)
+
+# the smallest crop of a slide, in slide pixels a side
+MIN_CROP = 8
 
 
 # ------------------------------------------------------------- mask labels
@@ -679,6 +693,7 @@ def _make_masks(
     mode: str,
     opacity: float = 1.0,
     highlight: tuple = _DEFAULT_HIGHLIGHT_COLOR,
+    crop: Optional[tuple] = None,
 ) -> tuple[bytes, bytes]:
     """
     Returns (q_svg_bytes, a_svg_bytes) for the given mode.
@@ -687,6 +702,7 @@ def _make_masks(
     all_boxes – every box on this slide
     opacity   – 0..1 fill opacity of masking rects (from mask_opacity config)
     highlight – colour of the box(es) being tested
+    crop      – (x, y, w, h) when the card shows only that part of the slide
     """
     c = _color_str(color)
     h = _color_str(highlight)
@@ -712,7 +728,7 @@ def _make_masks(
         # ── Back: all boxes disappear completely (no outlines) ───────────────
         a_rects = []
 
-    return _svg(W, H, q_rects), _svg(W, H, a_rects)
+    return _svg(W, H, q_rects, crop), _svg(W, H, a_rects, crop)
 
 
 # ------------------------------------------------------------------- media
@@ -930,6 +946,35 @@ def _region_note(region_boxes: list[dict]) -> str:
     return ""
 
 
+def crop_rect(crop: dict, W: int, H: int) -> Optional[tuple]:
+    """A crop as whole pixels inside a W x H slide, or None if too little of
+    it is on the slide to show."""
+    x0, y0 = max(0, int(crop["x"])), max(0, int(crop["y"]))
+    x1 = min(W, int(crop["x"]) + int(crop["w"]))
+    y1 = min(H, int(crop["y"]) + int(crop["h"]))
+    if x1 - x0 < MIN_CROP or y1 - y0 < MIN_CROP:
+        return None
+    return x0, y0, x1 - x0, y1 - y0
+
+
+def _crop_for(region_boxes: list[dict], crops: list, W: int, H: int) -> Optional[tuple]:
+    """The crop this card shows: the smallest one holding the middle of its
+    boxes, or None for the whole slide."""
+    # doubled, so the middle is a whole number here and in apkg.js alike
+    cx = (min(b["x"] for b in region_boxes)
+          + max(b["x"] + b["w"] for b in region_boxes))
+    cy = (min(b["y"] for b in region_boxes)
+          + max(b["y"] + b["h"] for b in region_boxes))
+    best = None
+    for c in crops:
+        r = crop_rect(c, W, H)
+        if (r and 2 * r[0] <= cx <= 2 * (r[0] + r[2])
+                and 2 * r[1] <= cy <= 2 * (r[1] + r[3])
+                and (best is None or r[2] * r[3] < best[2] * best[3])):
+            best = r
+    return best
+
+
 def _regions_for(page_idx: int, boxes: list[dict]) -> list[tuple[str, list[dict]]]:
     """Split a slide's boxes into card regions with stable keys.
 
@@ -965,6 +1010,7 @@ def create_occlusion_notes(
     notes_pdf: str = "",
     default_mode: str = "ao",
     page_modes: Optional[dict] = None,
+    crops: Optional[dict] = None,
     tags: Optional[list] = None,
     note_map: Optional[dict] = None,
     image_map: Optional[dict] = None,
@@ -976,6 +1022,9 @@ def create_occlusion_notes(
     run; matching regions have their existing notes updated in place, so
     review history survives edits. image_map maps page index (as str) to the
     already-saved slide PNG so re-runs don't duplicate slide images.
+
+    crops maps page index to that slide's crops ({"x", "y", "w", "h"}): cards
+    whose boxes sit inside one show only that part of the slide.
 
     slides_pdf / notes_pdf are absolute paths to the source deck and the
     lecture-notes PDF; they populate the fields behind the Slides and Notes
@@ -992,6 +1041,7 @@ def create_occlusion_notes(
     stops there, and the result covers only the pages already done.
     """
     page_modes = page_modes or {}
+    crops = crops or {}
     tags = [t for t in (tags or []) if t]
     note_map = dict(note_map or {})
     image_map = dict(image_map or {})
@@ -1032,13 +1082,23 @@ def create_occlusion_notes(
 
             # reuse the slide PNG from a previous run, but only if the slide
             # still looks exactly like it (text may have been added since)
-            img_fname = _slide_media(col, img, image_map.get(str(page_idx), ""))
-            new_image_map[str(page_idx)] = img_fname
+            # (or like that part of it, for the cards of a crop)
+            page_crops = crops.get(page_idx, crops.get(str(page_idx))) or []
+            page_media: dict = {}
 
             for key, region_boxes in _regions_for(page_idx, boxes):
+                crop = _crop_for(region_boxes, page_crops, W, H)
+                if crop not in page_media:
+                    img_key = str(page_idx)
+                    if crop:
+                        img_key += ":" + ",".join(str(v) for v in crop)
+                    page_media[crop] = new_image_map[img_key] = _slide_media(
+                        col, img.copy(*crop) if crop else img,
+                        image_map.get(img_key, ""))
+                img_fname = page_media[crop]
                 mode = _resolve_mode(region_boxes, page_mode, default_mode)
                 q_svg, a_svg = _make_masks(W, H, region_boxes, boxes, mask_color,
-                                           mode, opacity, highlight_color)
+                                           mode, opacity, highlight_color, crop)
                 remarks = _region_note(region_boxes)
                 remarks_html = html.escape(remarks).replace("\n", "<br>")
 

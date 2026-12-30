@@ -208,6 +208,7 @@ _MAX_LABEL = 200
 _MAX_ANNOTS = 200           # per slide
 _MAX_ANNOT_TEXT = 5000
 _MAX_CLOZE = 200            # per slide
+_MAX_CROPS = 50             # per slide
 _MAX_CLOZE_TEXT = 20000
 _MAX_CLOZE_EXTRA = 5000
 _HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -315,6 +316,27 @@ def _clean_annotations(raw, page_count: int) -> dict:
     return out
 
 
+def _clean_crops(raw, page_count: int) -> dict:
+    """The parts of a slide its cards are cropped to."""
+    out = {}
+    for page, lst in _by_page(raw, page_count):
+        if not isinstance(lst, list):
+            continue
+        kept = []
+        for c in lst[:_MAX_CROPS]:
+            if not isinstance(c, dict):
+                continue
+            x, y, w, h = (_num(c.get(f)) for f in "xywh")
+            if None in (x, y, w, h) or not (w > 0 and h > 0):
+                continue
+            if max(abs(x), abs(y), w, h) > 1e6:
+                continue
+            kept.append({"x": int(x), "y": int(y), "w": int(w), "h": int(h)})
+        if kept:
+            out[str(page)] = kept
+    return out
+
+
 def _clean_cloze(raw, page_count: int) -> dict:
     """Cloze cards in cloze_dialog's record format, not yet in Anki."""
     out = {}
@@ -400,8 +422,9 @@ def _build(deck: dict, paths: dict) -> dict:
         modes = _clean_modes(deck.get("page_modes"), page_count)
         annots = _clean_annotations(deck.get("annotations"), page_count)
         cloze = _clean_cloze(deck.get("cloze_cards"), page_count)
+        crops = _clean_crops(deck.get("crops"), page_count)
         pages.annots = annots
-        res = _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze)
+        res = _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze, crops)
     finally:
         pages.close()
 
@@ -414,6 +437,7 @@ def _build(deck: dict, paths: dict) -> dict:
         "boxes": boxes,
         "page_modes": modes,
         "annotations": annots,
+        "crops": crops,
         "note_map": res["note_map"],
         "image_map": res["image_map"],
         "cloze_cards": res["cloze_cards"],
@@ -444,7 +468,7 @@ def _build(deck: dict, paths: dict) -> dict:
     return {"created": res["created"], "updated": res["updated"]}
 
 
-def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze) -> dict:
+def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze, crops=None) -> dict:
     from . import pdf_hosting
     from .card_builder import (cloze_note_type, create_cloze_notes,
                                create_occlusion_notes, ensure_note_type)
@@ -500,6 +524,7 @@ def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze
                 notes_pdf=links.get(notes, notes),
                 default_mode=_default_mode(cfg),
                 page_modes=modes,
+                crops=crops,
                 on_progress=on_progress,
             )
             out["note_map"], out["image_map"] = res["note_map"], res["image_map"]

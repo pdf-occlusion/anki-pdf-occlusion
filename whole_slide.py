@@ -80,6 +80,13 @@ def slides_for(col, card_ids) -> list:
         size = re.search(r'width="(\d+)" height="(\d+)"', svg)
         W, H = (int(size.group(1)), int(size.group(2))) if size else (0, 0)
         shapes = _shapes(svg)
+        # a cropped card's mask is a window onto the slide: move its boxes to
+        # where they are in the crop, and leave out what is outside it
+        view = re.search(r'viewBox="(\d+) (\d+) ', svg)
+        ox, oy = (int(view.group(1)), int(view.group(2))) if view else (0, 0)
+        if "data-slide=" in svg:
+            shapes = [(x - ox, y - oy, w, h, on) for x, y, w, h, on in shapes
+                      if on or (x + w > ox and y + h > oy and x < ox + W and y < oy + H)]
         mine = [s[:4] for s in shapes if s[4]]
         grouped = len(mine) > 1
         if grouped:   # undo the dilation card_builder applies to grouped boxes

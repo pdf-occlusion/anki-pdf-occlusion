@@ -759,6 +759,7 @@ class PDFOcclusionDialog(QDialog):
         # onto the image the cards are cut from, so a box can occlude it like
         # anything the slide already had printed on it.
         self._annots: dict[int, list] = {}
+        self._crops: dict[int, list] = {}       # parts of a slide its cards are cropped to
         self._page_cache: dict[int, QImage] = {}   # slides with text drawn in
         # Cloze: the composer is a panel to the right of the slide, the
         # cards written from it are chips to the left, per slide. Like the
@@ -904,6 +905,11 @@ class PDFOcclusionDialog(QDialog):
                 b["w"] = max(1, int(round(b["w"] * fx)))
                 b["h"] = max(1, int(round(b["h"] * fy)))
             self._boxes[idx] = page["boxes"]
+            if page["crops"] and not self._crops.get(idx):
+                self._crops[idx] = [
+                    {"x": int(round(c["x"] * fx)), "y": int(round(c["y"] * fy)),
+                     "w": int(round(c["w"] * fx)), "h": int(round(c["h"] * fy))}
+                    for c in page["crops"]]
             if page["mode"] in ("ao", "oa"):
                 self._page_modes[idx] = page["mode"]
             # The saved slide PNG is only the right one at the same scale.
@@ -1200,6 +1206,7 @@ class PDFOcclusionDialog(QDialog):
         self._canvas.scan_region.connect(self._on_scan_region)
         self._canvas.scan_cancelled.connect(self._on_scan_cancelled)
         self._canvas.annotations_changed.connect(self._on_annotations_changed)
+        self._canvas.crops_changed.connect(self._on_crops_changed)
         self._canvas.label_activated.connect(self._on_label_activated)
         self._scroll = QScrollArea()
         self._scroll.setObjectName("stageScroll")
@@ -1370,8 +1377,7 @@ class PDFOcclusionDialog(QDialog):
             self._deck_combo.setEditText(default)
 
     def _set_tool(self, tool: str):
-        if self._canvas.scan_armed():
-            self._canvas.arm_scan(False)
+        self._canvas.arm_scan(False)
         self._canvas.set_tool(tool)
         self._sync_tools()
 
@@ -1585,6 +1591,7 @@ class PDFOcclusionDialog(QDialog):
         self._boxes.clear()
         self._page_modes.clear()
         self._annots.clear()
+        self._crops.clear()
         self._page_cache.clear()
         # keyed by page index too, so they would land on the new PDF's slides
         self._cloze_cards = {}
@@ -1685,6 +1692,15 @@ class PDFOcclusionDialog(QDialog):
                                 entry[f] = int(entry[f] * factor)
                     self._annots[doc["start"] + local] = a
 
+            for k, crops in (s.get("crops") or {}).items():
+                try:
+                    local = int(k)
+                except ValueError:
+                    continue
+                if 0 <= local < doc["count"] and crops:
+                    self._crops[doc["start"] + local] = [
+                        {f: int(c[f] * factor) for f in "xywh"} for c in crops]
+
             for k, m in (s.get("page_modes") or {}).items():
                 try:
                     local = int(k)
@@ -1725,7 +1741,12 @@ class PDFOcclusionDialog(QDialog):
                 for i in range(start, start + count)
                 if self._annots.get(i)
             }
-            if (not boxes and not cloze_cards and not annots
+            crops = {
+                str(i - start): self._crops[i]
+                for i in range(start, start + count)
+                if self._crops.get(i)
+            }
+            if (not boxes and not cloze_cards and not annots and not crops
                     and not self._cloze_stale
                     and not doc.get("note_map") and not doc.get("notes_pdf")):
                 session_store.delete(doc["path"])
@@ -1738,6 +1759,7 @@ class PDFOcclusionDialog(QDialog):
                     str(i - start): m for i, m in self._page_modes.items()
                     if start <= i < start + count},
                 "annotations": annots,
+                "crops": crops,
                 "note_map": doc.get("note_map", {}),
                 "image_map": doc.get("image_map", {}),
                 "cloze_cards": cloze_cards,
@@ -1873,6 +1895,7 @@ class PDFOcclusionDialog(QDialog):
             render_scale=self._render_scale,
         )
         self._canvas.set_annotations(self._annots.get(self._page_index, []))
+        self._canvas.set_crops(self._crops.get(self._page_index, []))
         doc = self._doc_for_page(self._page_index)
         if doc and self._lecture_edit.text().strip() != doc["lecture"]:
             self._lecture_edit.blockSignals(True)
@@ -1996,6 +2019,9 @@ class PDFOcclusionDialog(QDialog):
             self._annots.pop(self._page_index, None)
         self._page_cache.pop(self._page_index, None)
         self._refresh_count()
+
+    def _on_crops_changed(self):
+        self._crops[self._page_index] = self._canvas.crops()
 
     def _on_label_activated(self, box_id: str):
         """Only reached for a box with nowhere legible to put a label — the
@@ -2780,6 +2806,8 @@ class PDFOcclusionDialog(QDialog):
                                             doc.get("notes_pdf", "")),
                         default_mode=mode,
                         page_modes=local_modes,
+                        crops={i - start: c for i, c in self._crops.items()
+                               if start <= i < start + count},
                         note_map=doc.get("note_map"),
                         image_map=doc.get("image_map"),
                         on_progress=on_progress,

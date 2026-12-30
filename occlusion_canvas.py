@@ -46,7 +46,7 @@ import math
 import uuid
 from typing import Optional
 
-from .card_builder import label_fits, label_font_size
+from .card_builder import crop_rect, label_fits, label_font_size
 
 from aqt.qt import (
     QWidget, QPainter, QPen, QColor, QRect, QPoint, QPointF,
@@ -680,6 +680,7 @@ class OcclusionCanvas(QWidget):
     # a region was dragged out for the Detect button: x, y, w, h in image px
     scan_region = pyqtSignal(float, float, float, float)
     scan_cancelled = pyqtSignal()
+    crops_changed = pyqtSignal()
     # Text tool clicked an occlusion box: edit the label written across it
     label_activated = pyqtSignal(str)
     annotations_changed = pyqtSignal()
@@ -713,6 +714,8 @@ class OcclusionCanvas(QWidget):
         self._banding = False           # rubber-band selection (select tool)
         self._band_base_sel: set = set()
         # Detect arms the canvas for one region drag and then stands down.
+        self._crop_armed = False      # the armed drag marks a crop, not a Detect region
+        self._crops: list = []
         self._scan_armed = False
         self._scanning = False
         self._texting = False           # dragging out a new text box
@@ -830,6 +833,7 @@ class OcclusionCanvas(QWidget):
         self._nudging = False
         self._scan_armed = False
         self._scanning = False
+        self._crop_armed = False
         self._annot_sel = None
         self._editing = None
         if self._editor is not None:
@@ -1160,6 +1164,33 @@ class OcclusionCanvas(QWidget):
         self._annots = list(annots or [])
         self.update()
 
+    def crops(self) -> list:
+        return [dict(c) for c in self._crops]
+
+    def set_crops(self, crops: list):
+        """Parts of this slide that cards are cropped to: a card whose boxes
+        sit inside one shows only that part."""
+        self._crops = [dict(c) for c in crops or []]
+        self.update()
+
+    def arm_crop(self):
+        """The next drag marks a crop, dimmed and cancelled as Detect's is."""
+        self.arm_scan(True)
+        self._crop_armed = True
+
+    def _crop_at(self, spos: QPoint) -> Optional[dict]:
+        """The smallest crop under the pointer, the one its cards use."""
+        p = self._to_img(spos)
+        here = [c for c in self._crops
+                if c["x"] <= p.x() <= c["x"] + c["w"]
+                and c["y"] <= p.y() <= c["y"] + c["h"]]
+        return min(here, key=lambda c: c["w"] * c["h"]) if here else None
+
+    def _remove_crop(self, crop: dict):
+        self._crops = [c for c in self._crops if c is not crop]
+        self.crops_changed.emit()
+        self.update()
+
     def set_zoom(self, zoom: float):
         self._zoom = max(0.1, min(4.0, zoom))
         self._apply_size()
@@ -1226,18 +1257,20 @@ class OcclusionCanvas(QWidget):
         """
         self._scan_armed = bool(on)
         self._scanning = False
+        self._crop_armed = False
         self._drag_start = None
         self._drag_current = None
         self._update_cursor()
         self.update()
 
     def scan_armed(self) -> bool:
-        return self._scan_armed
+        return self._scan_armed and not self._crop_armed
 
     def _cancel_scan(self):
         was = self._scan_armed
         self._scan_armed = False
         self._scanning = False
+        self._crop_armed = False
         self._drag_start = None
         self._drag_current = None
         self._update_cursor()
@@ -1659,7 +1692,16 @@ class OcclusionCanvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(band)
 
-        # the region being dragged out for Detect: everything outside it is
+        # what each crop's cards will show, outlined as it was dragged
+        pen = QPen(_SCAN_BORDER, 2)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for c in self._crops:
+            p.setPen(pen)
+            p.drawRect(QRectF(c["x"] * self._disp, c["y"] * self._disp,
+                              c["w"] * self._disp, c["h"] * self._disp))
+
+        # the region being dragged out for Detect or a crop: everything outside it is
         # dimmed, so what is about to be scanned is unmistakable
         if self._scanning:
             band = self._band_rect()
@@ -2183,6 +2225,7 @@ class OcclusionCanvas(QWidget):
             start, cur = self._drag_start, self._drag_current
             self._scanning = False
             self._scan_armed = False
+            cropping, self._crop_armed = self._crop_armed, False
             self._drag_start = None
             self._drag_current = None
             self._update_cursor()
@@ -2195,6 +2238,13 @@ class OcclusionCanvas(QWidget):
             # a click rather than a drag says nothing about where to look
             if w < 8 or h < 8:
                 self.scan_cancelled.emit()
+                return
+            if cropping:
+                r = crop_rect({"x": x, "y": y, "w": w, "h": h},
+                              self._orig_w, self._orig_h)
+                if r:
+                    self._crops.append(dict(zip("xywh", r)))
+                    self.crops_changed.emit()
                 return
             self.scan_region.emit(x, y, w, h)
             return
@@ -2437,6 +2487,16 @@ class OcclusionCanvas(QWidget):
             paste_act.setEnabled(bool(self._clipboard))
             paste_act.triggered.connect(self.paste)
             menu.addAction(paste_act)
+
+            menu.addSeparator()
+            crop_act = QAction("Crop Cards to Area", menu)
+            crop_act.triggered.connect(self.arm_crop)
+            menu.addAction(crop_act)
+            crop = self._crop_at(spos)
+            if crop is not None:
+                uncrop_act = QAction("Remove Crop", menu)
+                uncrop_act.triggered.connect(lambda _: self._remove_crop(crop))
+                menu.addAction(uncrop_act)
 
         menu.exec(self.mapToGlobal(spos))
 

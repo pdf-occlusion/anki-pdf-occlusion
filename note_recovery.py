@@ -92,7 +92,8 @@ def _geom(box: dict) -> tuple:
 
 
 def parse_mask(svg_bytes: bytes) -> Optional[dict]:
-    """One question mask -> {"w", "h", "regions", "mode"}.
+    """One question mask -> {"w", "h", "crop", "regions", "mode"}. w and h
+    are the slide's, crop the part of it the card shows (None: all of it).
 
     A region is {"boxes": [...], "active": bool, "label": str}; exactly one
     is active — the one this card asks about.
@@ -155,8 +156,17 @@ def parse_mask(svg_bytes: bytes) -> Optional[dict]:
 
     # "Hide One, Show One" is the only mode that outlines the boxes it is
     # not asking about; "Hide All" leaves them unstroked.
+    # A cropped card's mask is a window onto the slide: its shapes are where
+    # they are on the slide, and data-slide is the slide's own size.
+    w, h, crop = _num(root, "width"), _num(root, "height"), None
+    try:
+        sw, sh = (float(v) for v in root.get("data-slide", "").split())
+        x, y, cw, ch = (int(v) for v in root.get("viewBox", "").split())
+        w, h, crop = sw, sh, {"x": x, "y": y, "w": cw, "h": ch}
+    except ValueError:
+        pass
     return {
-        "w": _num(root, "width"), "h": _num(root, "height"),
+        "w": w, "h": h, "crop": crop,
         "regions": regions,
         "mode": "oa" if stroked_inactive else "ao",
     }
@@ -224,7 +234,7 @@ def recover(col, nid: int, on_progress=None,
 
         {"pdf_path", "notes_pdf", "lecture", "focus",
          "pages": {local page: {"w", "h", "boxes", "note_map",
-                                "mode", "image"}}}
+                                "mode", "image", "crops"}}}
 
     `focus` is the region key of the card asked about, so the caller can
     open on it. Boxes are in the mask SVG's pixel space.
@@ -391,10 +401,19 @@ def _build_page(page: int, entries: list) -> Optional[dict]:
             for b in boxes_of[key]:
                 b["mode"] = e["mask"]["mode"]
 
+    crops: list = []
+    for e in entries:
+        c = e["mask"]["crop"]
+        if c and c not in crops:
+            crops.append(c)
+
     return {
         "w": entries[-1]["mask"]["w"], "h": entries[-1]["mask"]["h"],
+        "crops": crops,
         "boxes": boxes,
         "note_map": note_map,
         "mode": page_mode,
-        "image": entries[-1]["image"],
+        # the whole slide's picture, if any card shows it
+        "image": next((e["image"] for e in reversed(entries)
+                       if not e["mask"]["crop"]), ""),
     }
