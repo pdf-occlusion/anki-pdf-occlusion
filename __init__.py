@@ -341,7 +341,7 @@ def _after_hello(reply) -> None:
 
 
 # Bump to show the announcement again for something new.
-ANNOUNCEMENT = 4
+ANNOUNCEMENT = 5
 
 
 def _announce() -> None:
@@ -357,9 +357,10 @@ def _announce() -> None:
     box.setWindowTitle("PDF Occlusion")
     box.setText("PDF Occlusion Updated")
     box.setInformativeText(
-        "New: PDF Occlusion Web (this is a beta feature for PDF Occlusion). "
-        "Make cards on a tablet, a phone or any computer at pdf-occlusion.com, "
-        "and they show up here in Anki.\n\n"
+        "New: select words on a slide and drag them to make a cloze or a "
+        "front and back card.\n\n"
+        "You can also right-click a slide to crop its cards to one area, and "
+        "Generate now opens beside your slides.\n\n"
         "If PDF Occlusion has helped you, please consider reviewing it on AnkiWeb."
     )
     from aqt.qt import QIcon
@@ -480,6 +481,29 @@ def _on_state_did_change(new_state, _old_state) -> None:
         QTimer.singleShot(0, _at_quiet_moment)
 
 
+def _forget_unused_pdfs() -> None:
+    """With pdf_hosting on, take down PDFs whose cards have been deleted."""
+    from . import pdf_hosting
+    hosting = pdf_hosting.settings(_get_config().get("pdf_hosting"))
+    if not hosting or not hosting["git_push"] or not mw.col or not mw.col.db:
+        return
+    if not mw.col.db.scalar("select 1 from notes limit 1"):
+        return      # an empty collection is a new or a broken one
+    used = pdf_hosting.used_names(mw.col.db.list(
+        "select flds from notes where instr(flds, ?)", hosting["base_url"]),
+        hosting["base_url"])
+    profile = mw.pm.name or ""
+
+    def on_done(fut):
+        try:
+            fut.result()
+        except Exception as e:      # tried again with the next push
+            print(f"PDF Occlusion: unused PDFs not removed: {e}")
+
+    mw.taskman.run_in_background(
+        lambda: pdf_hosting.forget_unused(hosting, profile, used), on_done)
+
+
 def _on_profile_did_open() -> None:
     from . import telemetry, web_inbox
     global _tick_timer, _ticks, _last_update_check
@@ -493,6 +517,7 @@ def _on_profile_did_open() -> None:
     QTimer.singleShot(2500, _announce)
     QTimer.singleShot(8000, lambda: web_inbox.check("open"))
     QTimer.singleShot(20000, _report_reviews)
+    QTimer.singleShot(15000, _forget_unused_pdfs)      # after the sync on opening
     if _tick_timer is None:
         _tick_timer = QTimer(mw)
         _tick_timer.timeout.connect(_tick)

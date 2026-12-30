@@ -719,11 +719,9 @@ def _push_published(hosting: dict, urls: list) -> None:
             )
             return
         if pushed:
-            tooltip("Slides / Notes PDFs pushed — your phone can open them "
-                    "once the site updates (usually a minute or two).",
-                    period=6000)
+            tooltip("Slides and Notes Ready on Your Phone Soon", period=4000)
 
-    mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls),
+    mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls, mw.pm.name or ""),
                                  on_done)
 
 

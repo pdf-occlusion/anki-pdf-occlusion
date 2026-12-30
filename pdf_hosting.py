@@ -14,9 +14,15 @@ terminal, it works from here. If it doesn't, the cards are still made with
 their URLs, the commit waits locally, and the next push that does go
 through publishes it. A folder that isn't a git clone is just copied into.
 
+In a git clone, a PDF whose cards have all been deleted is removed again the
+next time Anki starts (forget_unused). Only PDFs that cards on this computer
+have used are ever removed; anything else in the folder is left alone, and
+git's history still has what was removed.
+
 No Anki imports here, so this can be exercised outside Anki.
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -28,6 +34,9 @@ _URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 _UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _GIT_TIMEOUT = 120  # seconds, per git command
 _git_lock = threading.Lock()  # one Create All Cards' push at a time
+# which published PDFs each profile's cards were using: {profile: [names]}
+_RECORD = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "user_files", "hosted_pdfs.json")
 
 
 class PublishError(Exception):
@@ -67,8 +76,11 @@ def _published_name(path: str) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             sha.update(chunk)
     stem = os.path.splitext(os.path.basename(path))[0]
+    tag = f"-{sha.hexdigest()[:10]}"
+    if stem.endswith(tag):      # a published copy, opened again
+        stem = stem[:-len(tag)]
     slug = _UNSAFE_RE.sub("-", stem).strip("-._")[:80] or "document"
-    return f"{slug}-{sha.hexdigest()[:10]}.pdf"
+    return f"{slug}{tag}.pdf"
 
 
 def publish(location: str, hosting: dict) -> str:
@@ -138,7 +150,7 @@ def _check(res: subprocess.CompletedProcess, what: str) -> None:
         raise PublishError(f"{what} failed:\n" + "\n".join(detail))
 
 
-def push(hosting: dict, urls: list) -> bool:
+def push(hosting: dict, urls: list, profile: str = "") -> bool:
     """Commit the published PDFs behind `urls` and push them.
 
     Commits only those files, whatever else is staged in the clone. Also
@@ -153,6 +165,11 @@ def push(hosting: dict, urls: list) -> bool:
         inside = _git(folder, "rev-parse", "--is-inside-work-tree")
         if inside.returncode != 0 or inside.stdout.strip() != "true":
             return False
+        if files:
+            seen = _read_record()
+            seen[profile] = seen.get(profile, set()) | {
+                os.path.basename(f) for f in files}
+            _write_record(seen)
 
         committed = False
         if files:
@@ -172,15 +189,77 @@ def push(hosting: dict, urls: list) -> bool:
             if ahead.returncode == 0 and ahead.stdout.strip() == "0":
                 return False
 
-        if _git(folder, "push").returncode != 0:
-            # Most likely the remote moved on (pushed from elsewhere). The
-            # commit only adds new files, so replaying it can't conflict
-            # with anything but the user's own unpushed work — and if it
-            # does, put their clone back the way it was rather than leave
-            # it mid-rebase.
-            pull = _git(folder, "pull", "--rebase", "--autostash")
-            if pull.returncode != 0:
-                _git(folder, "rebase", "--abort")
-                _check(pull, "git pull")
-            _check(_git(folder, "push"), "git push")
+        _push_commits(folder)
         return True
+
+
+def _push_commits(folder: str) -> None:
+    if _git(folder, "push").returncode != 0:
+        # Most likely the remote moved on (pushed from elsewhere). The
+        # commits only add or remove whole PDFs, so replaying them can't
+        # conflict with anything but the user's own unpushed work — and if
+        # it does, put their clone back the way it was rather than leave
+        # it mid-rebase.
+        pull = _git(folder, "pull", "--rebase", "--autostash")
+        if pull.returncode != 0:
+            _git(folder, "rebase", "--abort")
+            _check(pull, "git pull")
+        _check(_git(folder, "push"), "git push")
+
+
+# ------------------------------------------------------ PDFs no card uses
+
+def used_names(fields, base_url: str) -> set:
+    """The names of the published PDFs linked from these notes' fields."""
+    link = re.compile(re.escape(base_url) + r"""([^"'<>\s\x1f/?#]+\.pdf)""")
+    return {name for text in fields for name in link.findall(text)}
+
+
+def _read_record() -> dict:
+    try:
+        with open(_RECORD, encoding="utf-8") as f:
+            return {str(k): set(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _write_record(seen: dict) -> None:
+    os.makedirs(os.path.dirname(_RECORD), exist_ok=True)
+    tmp = _RECORD + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({k: sorted(v) for k, v in seen.items()}, f)
+    os.replace(tmp, _RECORD)
+
+
+def forget_unused(hosting: dict, profile: str, used: set) -> list:
+    """Remove, and push the removal of, PDFs whose cards are all gone.
+
+    A PDF goes once it is in the record and no profile's cards use it any
+    more. Returns the names removed. Raises
+    PublishError; a removal that couldn't be pushed stays committed and goes
+    with the next push. Blocking — run it off the main thread.
+    """
+    folder = hosting["folder"]
+    with _git_lock:
+        seen = _read_record()
+        others = set().union(*(v for k, v in seen.items() if k != profile))
+        gone = sorted(seen.get(profile, set()) - used - others)
+        # only what git has: history is how to get one back
+        gone = [n for n in gone
+                if local_copy(hosting["base_url"] + n, hosting)
+                and _git(folder, "ls-files", "--error-unmatch", "--", n).returncode == 0]
+        if gone:
+            n = len(gone)
+            subject = f"Remove {n} PDF{'s' if n != 1 else ''} no card uses"
+            _check(_git(folder, "rm", "-q", "--", *gone), "git rm")
+            done = _git(folder, "commit", "-m", subject, "-m", "\n".join(gone),
+                        "--", *gone)
+            if done.returncode != 0:
+                _git(folder, "checkout", "HEAD", "--", *gone)
+                _check(done, "git commit")
+        if seen.get(profile) != used:
+            seen[profile] = used
+            _write_record(seen)
+        if gone:
+            _push_commits(folder)
+        return gone

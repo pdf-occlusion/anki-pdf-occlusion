@@ -454,7 +454,7 @@ def _build(deck: dict, paths: dict) -> dict:
     if hosting and hosting.get("git_push"):
         urls = [u for u in links.values() if u and pdf_hosting.is_url(u)]
         if urls:
-            mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls),
+            mw.taskman.run_in_background(lambda: pdf_hosting.push(hosting, urls, mw.pm.name or ""),
                                          lambda fut: None)
     telemetry.track("web_deck_imported", cards=res["created"] + res["updated"],
                     pages=len(set(boxes) | set(cloze)), error=bool(res["failed"]))
