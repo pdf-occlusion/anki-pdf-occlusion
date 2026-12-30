@@ -24,11 +24,11 @@ from . import hover_explain
 from . import note_recovery
 from . import pdf_hosting
 from . import session_store
-from .cloze_dialog import ClozeColumn, ClozeComposer, fly_to_chip
+from .cloze_dialog import ClozeColumn, ClozeComposer, WordBar, fly_to_chip
 from .occlusion_canvas import OcclusionCanvas, with_annotations
 from .card_builder import (ensure_note_type, create_occlusion_notes,
                            create_cloze_notes, cloze_note_type,
-                           cloze_card_count, pdf_path_in, SLIDES_PDF_FIELD,
+                           text_card_count, pdf_path_in, SLIDES_PDF_FIELD,
                            NoteTypeConflict)
 from . import ocr
 from . import telemetry
@@ -759,6 +759,8 @@ class PDFOcclusionDialog(QDialog):
         # onto the image the cards are cut from, so a box can occlude it like
         # anything the slide already had printed on it.
         self._annots: dict[int, list] = {}
+        self._word_cache: dict[int, list] = {}  # slide -> its lines of words
+        self._tool_before = "draw"              # the tool the text card panel took over from
         self._crops: dict[int, list] = {}       # parts of a slide its cards are cropped to
         self._page_cache: dict[int, QImage] = {}   # slides with text drawn in
         # Cloze: the composer is a panel to the right of the slide, the
@@ -1038,7 +1040,7 @@ class PDFOcclusionDialog(QDialog):
                                    lambda: self._set_tool("select"))
         self._text_btn = seg_btn("text", "Text (T)", lambda: self._set_tool("text"))
         self._detect_btn = seg_btn("detect", "Detect (F)", self._arm_detect)
-        self._cloze_btn = seg_btn("cloze", "Cloze (Ctrl+Shift+V)", self._open_cloze)
+        self._cloze_btn = seg_btn("cloze", "Text Cards (Ctrl+Shift+V)", self._open_cloze)
 
         right = QHBoxLayout()
         right.setSpacing(8)
@@ -1225,6 +1227,13 @@ class PDFOcclusionDialog(QDialog):
         # The panel is capped at half the slide's height and pinned to the
         # top of its side, so the Add button can't end up next to Create
         # cards — two buttons that do very different things.
+        # selecting the slide's words while the panel is open
+        self._word_bar = WordBar(self._canvas)
+        self._word_bar.picked.connect(self._cloze.take)
+        self._canvas.words_selected.connect(self._place_word_bar)
+        self._canvas.words_sliding.connect(self._on_words_sliding)
+        self._canvas.words_dropped.connect(self._on_words_dropped)
+        self._canvas.words_cloze.connect(lambda: self._cloze.take("cloze"))
         self._cloze_side = QWidget()
         side = QVBoxLayout(self._cloze_side)
         side.setContentsMargins(0, 12, 12, 0)
@@ -1383,14 +1392,14 @@ class PDFOcclusionDialog(QDialog):
 
     def _sync_tools(self):
         """One raised segment for the tool in use (Detect while it waits for
-        its region), plus Cloze while its panel is open."""
+        its region, Cloze while the slide's words can be selected)."""
         armed = self._canvas.scan_armed()
         tool = self._canvas.tool()
         self._draw_btn.setChecked(not armed and tool == "draw")
         self._select_btn.setChecked(not armed and tool == "select")
         self._text_btn.setChecked(not armed and tool == "text")
         self._detect_btn.setChecked(armed)
-        self._cloze_btn.setChecked(self._cloze_side.isVisible())
+        self._cloze_btn.setChecked(not armed and tool == "words")
 
     def _default_mode(self) -> str:
         """PDF-wide occlusion mode — the config value; slides override it."""
@@ -1592,6 +1601,7 @@ class PDFOcclusionDialog(QDialog):
         self._page_modes.clear()
         self._annots.clear()
         self._crops.clear()
+        self._word_cache.clear()
         self._page_cache.clear()
         # keyed by page index too, so they would land on the new PDF's slides
         self._cloze_cards = {}
@@ -1815,6 +1825,7 @@ class PDFOcclusionDialog(QDialog):
     def _set_zoom(self, z: float):
         self._fitted = False        # _zoom_fit sets it back after this call
         self._canvas.set_zoom(z)
+        self._place_word_bar()
         self._zoom_label.setText(f"{int(self._canvas.zoom() * 100)}%")
 
     def _sync_zoom_slider(self):
@@ -1906,6 +1917,7 @@ class PDFOcclusionDialog(QDialog):
         self._sync_page_mode_combo()
         self._update_controls()
         self._refresh_count()
+        self._load_words()
         if self._cloze.isVisible():
             self._cloze.refresh_slide()
         self._refresh_cloze_column()
@@ -2175,7 +2187,7 @@ class PDFOcclusionDialog(QDialog):
 
     def _cloze_cards_total(self) -> int:
         """Cards the cloze notes made — one per c-number, every slide."""
-        return sum(cloze_card_count(c["text"])
+        return sum(text_card_count(c)
                    for cards in self._cloze_cards.values() for c in cards)
 
     def _refresh_count(self):
@@ -2195,7 +2207,7 @@ class PDFOcclusionDialog(QDialog):
         n = occlusion + cloze
         self._create_btn.set_count(n)
         self._create_btn.setToolTip(
-            f"{occlusion} occlusion, {cloze} cloze" if cloze else "")
+            f"{occlusion} occlusion, {cloze} text" if cloze else "")
         pending = bool(self._cloze_stale) or any(d.get("note_map") for d in self._docs)
         self._create_btn.setEnabled(bool(n) or pending)
         self._sync_nav()
@@ -2459,21 +2471,66 @@ class PDFOcclusionDialog(QDialog):
                     f"on {slides} slide{'s' if slides != 1 else ''}{note}", parent=self)
 
     def _open_cloze(self):
-        """Ctrl+Shift+V — show or hide the composer panel."""
+        """Ctrl+Shift+V — show or hide the text card panel. With another
+        tool picked while it is open, back to selecting the slide's words."""
         if not self._pages:
+            self._sync_tools()
+            return
+        if self._cloze.isVisible() and self._canvas.tool() != "words":
+            self._set_tool("words")
+            self._load_words()
             return
         showing = not self._cloze.isVisible()
         if showing and self._generate is not None:       # one panel at the right at a time
             self._generate.close_panel()
         self._sync_panel_height()
         self._cloze_side.setVisible(showing)
-        self._sync_tools()
+        if showing:
+            self._tool_before = self._canvas.tool()
+        self._set_tool("words" if showing else self._tool_before)
+        self._load_words()
         if showing:
             self._cloze.refresh_slide()
             self._cloze.focus_editor()
         else:
             self._canvas.setFocus()
         self._refit()
+
+    def slide_canvas(self) -> OcclusionCanvas:
+        return self._canvas
+
+    def _load_words(self):
+        """Give the canvas this slide's text to select from, while it can."""
+        self._word_bar.hide()
+        if self._canvas.tool() != "words" or not self._pages:
+            return
+        idx = self._page_index
+        if idx not in self._word_cache:
+            doc = self._doc_for_page(idx)
+            try:
+                self._word_cache[idx] = auto_occlude._group_lines(
+                    auto_occlude._page_words(
+                        doc["path"], idx - doc["start"], self._render_scale))
+            except Exception:
+                self._word_cache[idx] = []
+        self._canvas.set_words(self._word_cache[idx])
+        if not self._word_cache[idx]:
+            self._cloze.say_no_text()
+
+    def _place_word_bar(self):
+        if self._canvas.word_selection()[1]:
+            self._word_bar.show_by(self._canvas.words_rect(),
+                                   self._cloze.actions(), _colors())
+        else:
+            self._word_bar.hide()
+
+    def _on_words_sliding(self, pos):
+        self._word_bar.hide()
+        self._cloze.sliding(pos)
+
+    def _on_words_dropped(self, pos):
+        self._cloze.dropped(pos)
+        self._place_word_bar()      # still selected: it was dropped nowhere
 
     def _refresh_cloze_column(self):
         """Show this slide's cards. The column appears and disappears with
@@ -2524,10 +2581,10 @@ class PDFOcclusionDialog(QDialog):
         self._refresh_count()
 
     def _on_cloze_delete(self, entry: dict):
-        n = cloze_card_count(entry.get("text", ""))
+        n = text_card_count(entry)
         made = bool(entry.get("nid"))
         if not askUser(
-            f"Remove this cloze card ({n} card{'s' if n != 1 else ''})?"
+            f"Remove this text card ({n} card{'s' if n != 1 else ''})?"
             + ("\n\nIts note is deleted the next time you create cards."
                if made else ""),
             title="PDF Occlusion",
@@ -2618,7 +2675,7 @@ class PDFOcclusionDialog(QDialog):
         if not per_doc:
             showWarning(
                 "Nothing to create yet.\n\n"
-                "Draw a box on a slide, or write a cloze card "
+                "Draw a box on a slide, or write a text card "
                 "(Ctrl+Shift+V)."
             )
             return
@@ -2648,7 +2705,8 @@ class PDFOcclusionDialog(QDialog):
             return
 
         cloze_type = cloze_note_type(mw.col)
-        if cloze_type is None and any(cloze for _, _, cloze in per_doc):
+        if cloze_type is None and any(
+                "back" not in c for _, _, cloze in per_doc for c in cloze):
             showWarning(
                 "No cloze note type found in this collection, so the cloze "
                 "cards were skipped.\n\nAdd Anki's stock “Cloze” note type "
@@ -2719,7 +2777,7 @@ class PDFOcclusionDialog(QDialog):
                         published=bool(hosting), stale=len(stale_nids))
         deleted = 0
         if stale_nids and not canceled and askUser(
-            f"Delete {len(stale_nids)} note(s) whose boxes or cloze cards "
+            f"Delete {len(stale_nids)} note(s) whose boxes or text cards "
             "were removed?",
             parent=self, title="PDF Occlusion",
         ):
@@ -2750,7 +2808,7 @@ class PDFOcclusionDialog(QDialog):
             msg = ("Stopped early. Create cards again to finish the "
                    "rest.\n\n" + msg)
         if cloze_made:
-            msg += f"\n\n{cloze_made} of them cloze."
+            msg += f"\n\n{cloze_made} of them text."
         if unpublished:
             msg += ("\n\nCouldn't publish these, so their buttons only work "
                     "on this computer:\n" + "\n".join(unpublished))
@@ -2824,7 +2882,7 @@ class PDFOcclusionDialog(QDialog):
             stale_nids += result["stale_nids"]
             offset += len(to_create)
 
-            if cloze and cloze_type is not None and not canceled:
+            if cloze and not canceled:
                 def caption_for(local, _doc=doc, _count=count):
                     label = f"Slide {local + 1}/{_count}"
                     lecture = (_doc.get("lecture") or "").strip()

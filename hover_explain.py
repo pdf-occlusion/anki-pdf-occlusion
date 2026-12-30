@@ -800,7 +800,7 @@ LABELS = {
     "select": ("Select", "V"),
     "text": ("Text", "T"),
     "detect": ("Detect", "F"),
-    "cloze": ("Cloze Cards", "Ctrl+Shift+V"),
+    "cloze": ("Text Cards", "Ctrl+Shift+V"),
     "zoom": ("Zoom", "Ctrl+= Ctrl+-"),
     "auto": ("Generate", ""),
     "create": ("Create Cards", ""),

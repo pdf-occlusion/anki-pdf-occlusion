@@ -1,11 +1,15 @@
 """
-Cloze composer — a panel docked to the right of the slide, and the column of
+Text card composer (cloze, or a front and a back) — a panel docked to the right of the slide, and the column of
 cards it has already made docked to the left.
 
 Not every slide wants occlusion. Text-heavy ones are better as a cloze card
 with the slide kept underneath as the extra, and that is what this is for:
 Ctrl+Shift+V opens the panel, you type the fact, wrap the bit to test, and
 Ctrl+Return files it.
+
+While the panel is open the slide's own words can be selected: slide them
+into the panel, or use the buttons beside the selection. Blanking a few words
+brings the whole line they are in (slide_text.py).
 
 The panel takes the top half of the window's height and no more, so the
 Add button never crowds Create All Cards below it. Both halves live inside
@@ -28,9 +32,9 @@ from aqt.qt import (
     QPlainTextEdit, QLineEdit, QFrame, QPropertyAnimation, QEasingCurve,
     QPoint, QRect, Qt, QShortcut, QKeySequence, QTextCursor, QTimer,
     QScrollArea, QEvent, QGraphicsOpacityEffect, QSizePolicy, QMenu,
-    QApplication, pyqtSignal,
+    QApplication, QToolButton, QButtonGroup, pyqtSignal,
 )
-from . import card_builder
+from . import card_builder, slide_text
 
 
 _PURPLE = "#6e5aa8"
@@ -50,6 +54,9 @@ QPlainTextEdit {{
     background: rgba(127,127,127,0.06);
 }}
 QPlainTextEdit:focus {{ border: 1px solid {_PURPLE}; }}
+QPlainTextEdit[drop="true"] {{
+    border: 1px solid {_PURPLE}; background: rgba(131,110,170,0.18);
+}}
 QLineEdit {{
     border: 1px solid rgba(127,127,127,0.30);
     border-radius: 8px; padding: 5px 8px; background: transparent;
@@ -68,6 +75,12 @@ QPushButton#clozeSlideText {{
 }}
 QPushButton#clozeSlideText:hover {{ color: #9b86c4; }}
 QPushButton#clozeSlideText:pressed {{ color: #67548c; }}
+"""
+
+# the slid text under the pointer
+_GHOST_QSS = f"""
+QLabel {{ background: {_PURPLE}; color: white; font-size: 12px;
+          padding: 4px 8px; border-radius: 6px; }}
 """
 
 _CHIP_QSS = f"""
@@ -106,7 +119,8 @@ class ClozeChip(QFrame):
     activated = pyqtSignal(object)
     delete_requested = pyqtSignal(object)
 
-    def __init__(self, text: str, parent=None, entry: Optional[dict] = None):
+    def __init__(self, text: str, parent=None, entry: Optional[dict] = None,
+                 count: int = 0):
         super().__init__(parent)
         self.entry = entry
         self.setObjectName("clozeCard")
@@ -127,7 +141,7 @@ class ClozeChip(QFrame):
         label.setFixedHeight(label.heightForWidth(inner))
         lay.addWidget(label)
 
-        n = card_builder.cloze_card_count(text)
+        n = card_builder.text_card_count(entry) if entry else count
         count = QLabel(f"{n} card{'s' if n != 1 else ''}")
         count.setObjectName("chipCount")
         count.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -207,7 +221,7 @@ class ClozeColumn(QWidget):
         for card in cards:
             self._list.insertWidget(self._list.count() - 1, self._chip(card))
         n = len(cards)
-        self._count.setText(f"{n} cloze card{'s' if n != 1 else ''}")
+        self._count.setText(f"{n} text card{'s' if n != 1 else ''}")
         self.setVisible(n > 0)
 
     def _chip(self, card: dict) -> ClozeChip:
@@ -224,7 +238,7 @@ class ClozeColumn(QWidget):
         chip.setGraphicsEffect(effect)
         self._list.insertWidget(self._list.count() - 1, chip)
         n = self._list.count() - 1
-        self._count.setText(f"{n} cloze card{'s' if n != 1 else ''}")
+        self._count.setText(f"{n} text card{'s' if n != 1 else ''}")
         self.setVisible(True)
         return chip
 
@@ -234,6 +248,49 @@ class ClozeColumn(QWidget):
 
 
 # ----------------------------------------------------------------- composer
+
+class WordBar(QFrame):
+    """The buttons beside a selection on the slide: what to make of it."""
+
+    picked = pyqtSignal(str)
+
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        self.setObjectName("wordBar")
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.btns = {}
+        for key, label in (("cloze", "Cloze"), ("front", "Front"), ("back", "Back")):
+            b = QToolButton()
+            b.setText(label)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _=False, k=key: self.picked.emit(k))
+            row.addWidget(b)
+            self.btns[key] = b
+        self.hide()
+
+    def show_by(self, rect: QRect, keys: tuple, colors: dict):
+        """Under the selection, or over it when there is no room."""
+        self.setStyleSheet(
+            f"QFrame#wordBar {{ background:{colors['window']};"
+            f" border:1px solid {colors['line']}; border-radius:8px; }}"
+            f"QToolButton {{ border:none; border-radius:6px; padding:5px 10px;"
+            f" font-size:12px; color:{colors['text']}; background:transparent; }}"
+            f"QToolButton:hover {{ background:{colors['hover']}; }}")
+        for key, b in self.btns.items():
+            b.setVisible(key in keys)
+        self.adjustSize()
+        area = self.parentWidget().rect()
+        y = rect.bottom() + 6
+        if y + self.height() > area.height():
+            y = max(0, rect.top() - 6 - self.height())
+        x = rect.center().x() - self.width() // 2
+        self.move(max(0, min(x, area.width() - self.width())), y)
+        self.show()
+        self.raise_()
+
 
 class ClozeComposer(QWidget):
     """Right-hand panel; `owner` is the PDFOcclusionDialog it reads slides from."""
@@ -246,6 +303,8 @@ class ClozeComposer(QWidget):
         self._owner = owner
         self._added = 0
         self._editing: Optional[dict] = None
+        self._kind = "cloze"             # or "basic": a front and a back
+        self._ghost: Optional[QLabel] = None
         self.setFixedWidth(PANEL_W)
         self.setStyleSheet(_QSS)
         self._build_ui()
@@ -258,8 +317,31 @@ class ClozeComposer(QWidget):
         root.setSpacing(8)
 
         head = QHBoxLayout()
-        self._title = QLabel("Cloze")
+        self._title = QLabel("Editing Card")
         self._title.setObjectName("clozeTitle")
+        self._title.setVisible(False)
+        self._kinds = QFrame()
+        self._kinds.setObjectName("seg")
+        self._kinds.setFixedHeight(30)
+        seg = QHBoxLayout(self._kinds)
+        seg.setContentsMargins(3, 3, 3, 3)
+        seg.setSpacing(2)
+        group = QButtonGroup(self)
+        self._kind_btns = {}
+        for kind, label in (("cloze", "Cloze"), ("basic", "Front and Back")):
+            b = QToolButton()
+            b.setObjectName("segBtn")
+            b.setText(label)
+            b.setCheckable(True)
+            b.setFixedHeight(24)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setStyleSheet("font-size:12px; padding:0 4px;")
+            b.clicked.connect(lambda _=False, k=kind: self._pick_kind(k))
+            group.addButton(b)
+            seg.addWidget(b)
+            self._kind_btns[kind] = b
+        head.addWidget(self._kinds, stretch=1)
         self._slide_label = QLabel("")
         self._slide_label.setObjectName("clozeSlide")
         head.addWidget(self._title)
@@ -269,10 +351,17 @@ class ClozeComposer(QWidget):
 
         self._text = QPlainTextEdit()
         self._text.setMinimumHeight(120)
+        self._text.setPlaceholderText("Select on the Slide, or Type")
         root.addWidget(self._text, stretch=1)
+        self._front, self._back = QPlainTextEdit(), QPlainTextEdit()
+        for field, name in ((self._front, "Front"), (self._back, "Back")):
+            field.setPlaceholderText(name)
+            field.setMinimumHeight(56)
+            field.setTabChangesFocus(True)
+            root.addWidget(field, stretch=1)
 
         # the one shortcut nobody finds on their own: how to make the cloze
-        hint = QLabel(f"Select text, then <b>{_native('Ctrl+Shift+C')}</b>")
+        self._hint = hint = QLabel(f"Select text, then <b>{_native('Ctrl+Shift+C')}</b>")
         hint.setObjectName("clozeHint")
         hint.setTextFormat(Qt.TextFormat.RichText)
         # The button sits on the hint's line rather than getting a row of its
@@ -321,13 +410,14 @@ class ClozeComposer(QWidget):
         foot.addWidget(self._cancel_btn)
         foot.addWidget(self._add_btn)
         root.addLayout(foot)
+        self._set_kind("cloze")
 
         # Scoped to the panel: they must not fire while the canvas has focus,
         # and Ctrl+Return especially must never reach the dialog's default
         # button (which is Create All Cards).
         for keys, fn in (("Ctrl+Return", self._add),
                          ("Ctrl+Enter", self._add),
-                         ("Ctrl+Shift+C", lambda: self._wrap_cloze(False)),
+                         ("Ctrl+Shift+C", self._cloze_key),
                          ("Ctrl+Alt+Shift+C", lambda: self._wrap_cloze(True))):
             sc = QShortcut(QKeySequence(keys), self, fn)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -340,7 +430,115 @@ class ClozeComposer(QWidget):
         return super().eventFilter(obj, event)
 
     def focus_editor(self):
-        self._text.setFocus()
+        self._fields()[0].setFocus()
+
+    def _fields(self) -> tuple:
+        return (self._text,) if self._kind == "cloze" else (self._front, self._back)
+
+    def _pick_kind(self, kind: str):
+        self._set_kind(kind)
+        self.focus_editor()
+
+    def _set_kind(self, kind: str):
+        """Cloze, or a front and a back. Each keeps what is typed in it."""
+        self._kind = kind
+        self._kind_btns[kind].setChecked(True)
+        cloze = kind == "cloze"
+        for w in (self._text, self._hint, self._slide_text_btn, self._extra):
+            w.setVisible(cloze)
+        for w in (self._front, self._back):
+            w.setVisible(not cloze)
+        self._slide_check.setText("Add Slide as Extra" if cloze
+                                  else "Add Slide to Back")
+
+    # ----------------------------------------------------- slide selection
+
+    def actions(self) -> tuple:
+        """What a selection on the slide can become. A card being rewritten
+        stays the kind it is: its note already has a type."""
+        if self._editing:
+            return ("cloze",) if self._kind == "cloze" else ("front", "back")
+        return ("cloze", "front", "back")
+
+    def take(self, action: str):
+        """Put the words selected on the slide on the card."""
+        canvas = self._owner.slide_canvas()
+        lines, sel = canvas.word_selection()
+        if not sel or action not in self.actions():
+            return
+        self._set_kind("cloze" if action == "cloze" else "basic")
+        if action == "cloze":
+            field = self._text
+            existing = field.toPlainText()
+            new, what = slide_text.cloze_into(
+                existing, *slide_text.sentence(lines, sel),
+                card_builder.next_cloze_number(existing))
+            if what == "hidden":
+                self._say("Already hidden", ok=False)
+            elif what == "text":
+                self._say("Now select what to hide")
+        else:
+            field = self._front if action == "front" else self._back
+            new = slide_text.append(field.toPlainText(),
+                                    slide_text.selected_text(lines, sel))
+        canvas.clear_words()
+        if new != field.toPlainText():
+            cur = field.textCursor()        # through the cursor, so Ctrl+Z undoes it
+            cur.select(QTextCursor.SelectionType.Document)
+            cur.insertText(new)
+        field.setFocus()
+
+    def _target(self, pos: QPoint) -> Optional[str]:
+        """Where text slid to `pos` (global) would go."""
+        p = self.mapFromGlobal(pos)
+        if not self.isVisible() or not self.rect().contains(p):
+            return None
+        if self._kind == "cloze":
+            return "cloze"
+        return "front" if p.y() < self._back.y() else "back"
+
+    def _mark_target(self, target: Optional[str]):
+        for key, field in (("cloze", self._text), ("front", self._front),
+                           ("back", self._back)):
+            if bool(field.property("drop")) != (key == target):
+                field.setProperty("drop", key == target)
+                field.style().unpolish(field)
+                field.style().polish(field)
+
+    def sliding(self, pos: QPoint):
+        """The selection is on its way: show it under the pointer."""
+        if self._ghost is None:
+            text = " ".join(slide_text.selected_text(
+                *self._owner.slide_canvas().word_selection()).split())
+            self._ghost = QLabel(text if len(text) <= 40 else text[:39] + "…",
+                                 self.window())
+            self._ghost.setStyleSheet(_GHOST_QSS)
+            self._ghost.setAttribute(
+                Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self._ghost.adjustSize()
+            self._ghost.show()
+            self._ghost.raise_()
+        self._ghost.move(self.window().mapFromGlobal(pos) + QPoint(10, 10))
+        self._mark_target(self._target(pos))
+
+    def dropped(self, pos: QPoint):
+        if self._ghost is not None:
+            self._ghost.setParent(None)
+            self._ghost.deleteLater()
+            self._ghost = None
+        self._mark_target(None)
+        target = self._target(pos)
+        if target:
+            self.take(target)
+
+    def _cloze_key(self):
+        """Ctrl+Shift+C: what is selected in the text, else on the slide."""
+        if self._kind == "cloze" and self._text.textCursor().hasSelection():
+            self._wrap_cloze(False)
+        elif self._owner.slide_canvas().word_selection()[1]:
+            self.take("cloze")
+        elif self._kind == "cloze":
+            self._wrap_cloze(False)
 
     # ------------------------------------------------------------- editing
 
@@ -352,27 +550,32 @@ class ClozeComposer(QWidget):
     def load_card(self, entry: dict):
         """Put an already-made card back in the panel to be rewritten."""
         self._editing = dict(entry)
-        self._text.setPlainText(entry.get("text", ""))
+        self._set_kind("basic" if "back" in entry else "cloze")
+        self._fields()[0].setPlainText(entry.get("text", ""))
+        self._back.setPlainText(entry.get("back", ""))
         self._extra.setText(entry.get("extra", ""))
         self._slide_check.setChecked(bool(entry.get("slide", True)))
-        self._title.setText("Editing Card")
+        self._title.setVisible(True)
+        self._kinds.setVisible(False)
         self._add_btn.setText(f"Save  {_native('Ctrl+Return')}")
         self._cancel_btn.setVisible(True)
         self.refresh_slide()
-        self._text.setFocus()
-        self._text.moveCursor(QTextCursor.MoveOperation.End)
+        self.focus_editor()
+        self._fields()[0].moveCursor(QTextCursor.MoveOperation.End)
 
     def reset_editing(self):
         """Back to composing a new card."""
         self._editing = None
-        self._text.clear()
+        for field in self._fields():
+            field.clear()
         self._extra.clear()
         self._slide_check.setChecked(True)
-        self._title.setText("Cloze")
+        self._title.setVisible(False)
+        self._kinds.setVisible(True)
         self._add_btn.setText(f"Add Card  {_native('Ctrl+Return')}")
         self._cancel_btn.setVisible(False)
         self.refresh_slide()
-        self._text.setFocus()
+        self.focus_editor()
 
     def _slide_info(self) -> Optional[dict]:
         """The slide this card belongs to — the one being edited keeps its
@@ -385,6 +588,7 @@ class ClozeComposer(QWidget):
     def refresh_slide(self):
         """Re-aim at whatever slide the main window is showing."""
         info = self._slide_info()
+        self._slide_label.setVisible(bool(self._editing))
         if not info:
             self._slide_label.setText("")
             return
@@ -442,15 +646,22 @@ class ClozeComposer(QWidget):
         QTimer.singleShot(2600, lambda: self._status.setText("")
                           if self._status.text() == msg else None)
 
+    def say_no_text(self):
+        self._say("No text to select on this slide.", ok=False)
+
     def _add(self):
         """Put the card on the pile. Nothing reaches the collection here —
         cloze cards are written by Create All Cards along with everything
         else, so a session can be closed, resumed and rewritten first."""
-        text = self._text.toPlainText().strip()
-        if not text:
+        text = self._fields()[0].toPlainText().strip()
+        back = self._back.toPlainText().strip() if self._kind == "basic" else None
+        if not text and not back:
             self._say("Nothing to add yet.", ok=False)
             return
-        if not card_builder.has_cloze(text):
+        if back is not None and not (text and back):
+            self._say(f"{'Back' if text else 'Front'} is empty.", ok=False)
+            return
+        if back is None and not card_builder.has_cloze(text):
             self._say(f"Wrap something first ({_native('Ctrl+Shift+C')}).",
                       ok=False)
             return
@@ -461,20 +672,23 @@ class ClozeComposer(QWidget):
             "uid": editing.get("uid") if editing else uuid.uuid4().hex,
             "nid": editing.get("nid") if editing else None,
             "text": text,
-            "extra": self._extra.text(),
+            "extra": self._extra.text() if back is None else "",
             "slide": bool(self._slide_check.isChecked()),
             "page": (editing.get("page") if editing
                      else (info["page"] if info else -1)),
         }
+        if back is not None:
+            card["back"] = back
         if editing:
             self.reset_editing()
             self._say("Saved")
             self.card_updated.emit(card)
         else:
             self._added += 1
-            self._text.clear()
+            for field in self._fields():
+                field.clear()
             self._extra.clear()
-            self._text.setFocus()
+            self.focus_editor()
             self._say(f"Added ({self._added} this session)")
             self.card_created.emit(card)
 
@@ -482,8 +696,8 @@ class ClozeComposer(QWidget):
 
     def source_rect(self) -> QRect:
         """Where a new card should appear to come from — the editor itself."""
-        return QRect(self._text.mapTo(self.window(), QPoint(0, 0)),
-                     self._text.size())
+        field = self._fields()[0]
+        return QRect(field.mapTo(self.window(), QPoint(0, 0)), field.size())
 
 
 def fly_to_chip(host: QWidget, text: str, start: QRect, chip: ClozeChip):
@@ -495,7 +709,8 @@ def fly_to_chip(host: QWidget, text: str, start: QRect, chip: ClozeChip):
     it or Qt collects it mid-flight.
     """
     end = QRect(chip.mapTo(host, QPoint(0, 0)), chip.size())
-    ghost = ClozeChip(text, host)
+    ghost = ClozeChip(text, host,
+                      count=card_builder.text_card_count(chip.entry))
     ghost.setGeometry(start)
     ghost.show()
     ghost.raise_()

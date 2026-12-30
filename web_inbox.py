@@ -347,12 +347,16 @@ def _clean_cloze(raw, page_count: int) -> dict:
         for c in lst[:_MAX_CLOZE]:
             if not isinstance(c, dict) or not isinstance(c.get("text"), str) or not c["text"].strip():
                 continue
-            kept.append({"uid": _text(c.get("uid"), _MAX_ID) or f"c{page}-{len(kept)}",
+            card = {"uid": _text(c.get("uid"), _MAX_ID) or f"c{page}-{len(kept)}",
                          "nid": None,
                          "text": c["text"][:_MAX_CLOZE_TEXT],
                          "extra": _text(c.get("extra"), _MAX_CLOZE_EXTRA),
                          "slide": c["slide"] if isinstance(c.get("slide"), bool) else True,
-                         "page": page})
+                         "page": page}
+            # a front and back card: text is the front
+            if isinstance(c.get("back"), str):
+                card["back"] = c["back"][:_MAX_CLOZE_TEXT]
+            kept.append(card)
         if kept:
             out[str(page)] = kept
     return out
@@ -483,7 +487,7 @@ def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze
     # occlusion note type in a collection that has never used it
     note_type = ensure_note_type(mw.col, cfg.get("note_type_name", "PDF Occlusion")) if boxes else None
     cloze_type = cloze_note_type(mw.col)
-    if cloze_type is None and cloze_list:
+    if cloze_type is None and any("back" not in c for c in cloze_list):
         out["no_cloze_type"] = True
     deck_id = mw.col.decks.id(deck_name)
 
@@ -530,7 +534,7 @@ def _make_cards(cfg, deck_name, title, slides, notes, pages, boxes, modes, cloze
             out["note_map"], out["image_map"] = res["note_map"], res["image_map"]
             out["created"] += res["created"]
             out["updated"] += res["updated"]
-        if cloze_list and cloze_type is not None:
+        if cloze_list:
             def caption_for(local):
                 label = f"Slide {local + 1}/{page_count}"
                 lecture = (title or "").strip()

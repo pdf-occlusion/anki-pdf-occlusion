@@ -46,11 +46,12 @@ import math
 import uuid
 from typing import Optional
 
+from . import slide_text
 from .card_builder import crop_rect, label_fits, label_font_size
 
 from aqt.qt import (
     QWidget, QPainter, QPen, QColor, QRect, QPoint, QPointF,
-    QPixmap, QImage, Qt, QCursor, QMenu, QAction, QKeyEvent,
+    QApplication, QPixmap, QImage, Qt, QCursor, QMenu, QAction, QKeyEvent,
     QInputDialog, QEvent, QPolygonF, QFont, QFontMetrics, QTextEdit,
     QTextOption, QFrame, pyqtSignal, QRectF, QFontMetricsF, QToolButton,
     QHBoxLayout, QTimer, QSize,
@@ -137,6 +138,7 @@ _MODE_LABELS = {"ao": "AO", "oa": "OA"}
 
 _ANNOT_BG   = QColor(255, 255, 255)
 _ANNOT_FG   = QColor(20, 20, 20)
+_WORD_SEL = QColor(131, 110, 170, 85)     # selected slide text
 _ANNOT_HINT = QColor(131, 110, 170, 150)   # outline, only while the Text tool is up
 
 
@@ -681,6 +683,12 @@ class OcclusionCanvas(QWidget):
     scan_region = pyqtSignal(float, float, float, float)
     scan_cancelled = pyqtSignal()
     crops_changed = pyqtSignal()
+    # selecting the slide's words, for text cards: the selection changed
+    # (finished, or cleared), and it being slid somewhere, in global px
+    words_selected = pyqtSignal()
+    words_sliding = pyqtSignal(QPoint)
+    words_dropped = pyqtSignal(QPoint)
+    words_cloze = pyqtSignal()      # Ctrl+Shift+C on the slide
     # Text tool clicked an occlusion box: edit the label written across it
     label_activated = pyqtSignal(str)
     annotations_changed = pyqtSignal()
@@ -714,6 +722,10 @@ class OcclusionCanvas(QWidget):
         self._banding = False           # rubber-band selection (select tool)
         self._band_base_sel: set = set()
         # Detect arms the canvas for one region drag and then stands down.
+        self._word_lines: list = []     # the slide's text, while the words tool is up
+        self._word_sel: list = []
+        self._word_from = None          # the word a selecting drag began at
+        self._word_slide = None         # None, or whether a drag of the selection has moved
         self._crop_armed = False      # the armed drag marks a crop, not a Detect region
         self._crops: list = []
         self._scan_armed = False
@@ -804,11 +816,100 @@ class OcclusionCanvas(QWidget):
         self._sel_fill = QColor(int(r * 0.85), int(g * 0.85), int(b * 0.85), a)
 
     def set_tool(self, tool: str):
-        """Active tool: "draw" (boxes), "select" (marquee), "text" (annotations)."""
-        if tool in ("draw", "select", "text"):
+        """Active tool: "draw" (boxes), "select" (marquee), "text" (annotations),
+        "words" (selecting the slide's own text)."""
+        if tool in ("draw", "select", "text", "words"):
+            if tool != "words":
+                self.clear_words()
             self._tool = tool
             self._update_cursor()
             self.update()   # the Text tool outlines what it can edit
+
+    # ------------------------------------------------------- slide words
+    #
+    # The "words" tool, up while the text card panel is: a drag selects the
+    # slide's own text as it would in a PDF reader, and a drag that starts on
+    # the selection slides it out (to the panel).
+
+    def set_words(self, lines: list):
+        """The slide's text, as slide_text's lines."""
+        self._word_lines = lines
+        self.clear_words()
+
+    def has_words(self) -> bool:
+        return bool(self._word_lines)
+
+    def word_selection(self) -> tuple:
+        """(lines, selection), for slide_text."""
+        return self._word_lines, list(self._word_sel)
+
+    def words_rect(self) -> QRect:
+        """The selection, in widget px."""
+        out = QRect()
+        for x0, y0, x1, y1 in slide_text.highlight(self._word_lines, self._word_sel):
+            out = out.united(QRectF(x0 * self._disp, y0 * self._disp,
+                                    (x1 - x0) * self._disp, (y1 - y0) * self._disp).toRect())
+        return out
+
+    def clear_words(self):
+        self._word_from = None
+        self._word_slide = None
+        if self._word_sel:
+            self._word_sel = []
+            self.update()
+            self.words_selected.emit()
+
+    def _on_selection(self, p) -> bool:
+        return any(x0 <= p.x() <= x1 and y0 <= p.y() <= y1 for x0, y0, x1, y1
+                   in slide_text.highlight(self._word_lines, self._word_sel))
+
+    def _words_press(self, spos: QPoint):
+        p = self._to_img(spos)
+        self._press_spos = spos
+        if self._on_selection(p):
+            self._word_slide = False        # True once it has moved
+            return
+        self.clear_words()
+        self._word_from = slide_text.nearest(self._word_lines, p.x(), p.y())
+
+    def _words_move(self, event):
+        spos = event.pos()
+        far = (spos - self._press_spos).manhattanLength() >= 5
+        if self._word_slide is not None:
+            if far or self._word_slide:
+                self._word_slide = True
+                self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+                self.words_sliding.emit(self.mapToGlobal(spos))
+        elif self._word_from is not None and (far or self._word_sel):
+            p = self._to_img(spos)
+            to = slide_text.nearest(self._word_lines, p.x(), p.y())
+            self._word_sel = slide_text.between(self._word_lines, self._word_from, to)
+            self.update()
+
+    def _words_release(self, spos: QPoint):
+        slid, start = self._word_slide, self._word_from
+        self._word_slide = self._word_from = None
+        if slid:
+            self.words_dropped.emit(self.mapToGlobal(spos))
+        elif slid is False:                 # a click on the selection
+            self.clear_words()
+        elif start is not None:
+            if not self._word_sel:          # a click: the word under it
+                p = self._to_img(spos)
+                hit = slide_text.word_at(self._word_lines, p.x(), p.y(), 6)
+                self._word_sel = [hit] if hit else []
+            self.update()
+            if self._word_sel:
+                self.words_selected.emit()
+        self._words_hover(spos)
+
+    def _words_hover(self, spos: QPoint):
+        p = self._to_img(spos)
+        self.setCursor(QCursor(
+            Qt.CursorShape.OpenHandCursor if self._on_selection(p)
+            else Qt.CursorShape.IBeamCursor
+            if slide_text.word_at(self._word_lines, p.x(), p.y(), 6)
+            else Qt.CursorShape.ArrowCursor))
 
     def _update_cursor(self):
         """The resting cursor for the current mode."""
@@ -834,6 +935,9 @@ class OcclusionCanvas(QWidget):
         self._scan_armed = False
         self._scanning = False
         self._crop_armed = False
+        self._word_lines = []
+        self._word_sel = []
+        self._word_from = self._word_slide = None
         self._annot_sel = None
         self._editing = None
         if self._editor is not None:
@@ -1399,6 +1503,10 @@ class OcclusionCanvas(QWidget):
     # ----------------------------------------------------------- copy / paste
 
     def copy_selected(self):
+        if self._word_sel:
+            QApplication.clipboard().setText(
+                slide_text.selected_text(self._word_lines, self._word_sel))
+            return
         if self._selected:
             self._clipboard = [b.to_dict() for b in self._selected]
 
@@ -1692,6 +1800,11 @@ class OcclusionCanvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRect(band)
 
+        for x0, y0, x1, y1 in slide_text.highlight(self._word_lines, self._word_sel):
+            p.fillRect(QRectF(x0 * self._disp, y0 * self._disp,
+                              (x1 - x0) * self._disp, (y1 - y0) * self._disp),
+                       _WORD_SEL)
+
         # what each crop's cards will show, outlined as it was dragged
         pen = QPen(_SCAN_BORDER, 2)
         pen.setStyle(Qt.PenStyle.DashLine)
@@ -1879,6 +1992,10 @@ class OcclusionCanvas(QWidget):
             self._drag_start = ipos
             self._drag_current = ipos
             self.update()
+            return
+
+        if self._tool == "words":
+            self._words_press(spos)
             return
 
         if self._tool == "text":
@@ -2099,6 +2216,13 @@ class OcclusionCanvas(QWidget):
                 self._update_cursor()
             return
 
+        if self._tool == "words" and not self._scan_armed:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._words_move(event)
+            else:
+                self._words_hover(event.pos())
+            return
+
         # while armed for Detect there is nothing to hover: no handles, no
         # boxes to grab, just the region waiting to be dragged out
         if self._scan_armed:
@@ -2143,6 +2267,10 @@ class OcclusionCanvas(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        if self._tool == "words" and not self._scanning:
+            self._words_release(event.pos())
             return
 
         if self._rotating:
@@ -2297,6 +2425,8 @@ class OcclusionCanvas(QWidget):
     def mouseDoubleClickEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self._tool == "words":
+            return
         spos = event.pos()
         for box in reversed(self._boxes):
             if box.contains_screen(spos.x(), spos.y(), self._disp):
@@ -2349,6 +2479,9 @@ class OcclusionCanvas(QWidget):
         if ctrl and key == Qt.Key.Key_Y:
             self.redo()
             return
+        if ctrl and shift and key == Qt.Key.Key_C and self._word_sel:
+            self.words_cloze.emit()
+            return
         if ctrl and key == Qt.Key.Key_C:
             self.copy_selected()
             return
@@ -2392,6 +2525,9 @@ class OcclusionCanvas(QWidget):
                 return
             if self._scan_armed:
                 self._cancel_scan()
+                return
+            if self._word_sel:
+                self.clear_words()
                 return
             if self._selected:
                 self._selected = set()

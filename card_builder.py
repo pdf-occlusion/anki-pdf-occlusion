@@ -1243,6 +1243,41 @@ def cloze_card_count(text: str) -> int:
     return len(set(re.findall(r"\{\{c(\d+)::", text or ""))) or 1
 
 
+def text_card_count(card: dict) -> int:
+    """How many cards a text record makes: a front and back is one."""
+    return 1 if "back" in card else cloze_card_count(card.get("text", ""))
+
+
+def basic_note_type(col: Collection) -> NotetypeDict:
+    """The collection's front-and-back note type: Anki's stock "Basic", under
+    whatever name it has here (it is translated), or a new one if it is gone."""
+    def usable(nt) -> bool:
+        return bool(nt) and nt.get("type") != MODEL_CLOZE and len(nt["flds"]) >= 2
+
+    nt = col.models.by_name("Basic")
+    if usable(nt):
+        return nt
+    for meta in col.models.all_names_and_ids():
+        nt = col.models.get(meta.id)
+        # StockNotetype.Basic; types made from it (ours too) say the same, so
+        # only one that still has its shape
+        if (usable(nt) and nt.get("originalStockKind") == 1
+                and len(nt["flds"]) == 2 and len(nt["tmpls"]) == 1):
+            return nt
+    nt = col.models.new("PDF Occlusion Basic")
+    own = col.models.by_name(nt["name"])
+    if usable(own):
+        return own
+    for name in ("Front", "Back"):
+        col.models.add_field(nt, col.models.new_field(name))
+    tmpl = col.models.new_template("Card 1")
+    tmpl["qfmt"] = "{{Front}}"
+    tmpl["afmt"] = "{{FrontSide}}\n\n<hr id=answer>\n\n{{Back}}"
+    col.models.add_template(nt, tmpl)
+    col.models.add_dict(nt)
+    return col.models.by_name(nt["name"])
+
+
 def cloze_note_type(col: Collection) -> Optional[NotetypeDict]:
     """The collection's cloze note type — the stock "Cloze" when it is still
     there, otherwise whatever cloze-style type the user has."""
@@ -1257,9 +1292,10 @@ def cloze_note_type(col: Collection) -> Optional[NotetypeDict]:
 
 
 def cloze_fields(note_type: NotetypeDict) -> tuple:
-    """(text field, extra field) of a cloze note type, tolerating renames."""
+    """(text field, extra field) of a cloze note type, tolerating renames.
+    For a front-and-back one, (Front, Back)."""
     names = [f["name"] for f in note_type["flds"]]
-    text = "Text" if "Text" in names else names[0]
+    text = next((n for n in ("Text", "Front") if n in names), names[0])
     extra = next((n for n in ("Back Extra", "Extra", "Back") if n in names),
                  None)
     if extra is None:
@@ -1300,13 +1336,16 @@ def _cloze_body(
 def create_cloze_notes(
     col: Collection,
     deck_id: int,
-    note_type: NotetypeDict,
+    note_type: Optional[NotetypeDict],
     cards: list,
     page_images: Optional[dict] = None,
     image_map: Optional[dict] = None,
     caption_for=None,
 ) -> dict:
-    """Create or update one document's cloze notes.
+    """Create or update one document's text notes: cloze cards, and records
+    with a "back", which are front-and-back cards (text is the front).
+
+    note_type is the cloze one; without it cloze records are left for later.
 
     Deliberately the same shape as create_occlusion_notes: nothing is
     written until the user presses Create All Cards, a card that already has
@@ -1327,6 +1366,7 @@ def create_cloze_notes(
     image_map = dict(image_map or {})
     checked: set = set()
     created = updated = unchanged = 0
+    basic = None
     out = []
 
     for card in cards:
@@ -1346,11 +1386,18 @@ def create_cloze_notes(
         legacy = (note is not None
                   and "extra" not in card and "slide" not in card)
 
+        nt = note_type
+        if "back" in card and note is None:
+            nt = basic = basic or basic_note_type(col)
+        if nt is None and note is None:
+            out.append(dict(card))
+            continue
+
         want_slide = bool(card.get("slide", True))
         img = page_images.get(page) if (want_slide and not legacy) else None
         caption = caption_for(page) if (caption_for and img is not None) else ""
         text_html, extra_html, fname = _cloze_body(
-            col, card.get("text", ""), card.get("extra", ""),
+            col, card.get("text", ""), card.get("back", card.get("extra", "")),
             img, image_map.get(str(page), ""), caption, checked)
         if img is not None and fname:
             image_map[str(page)] = fname
@@ -1368,8 +1415,8 @@ def create_cloze_notes(
                 col.update_note(note)
                 updated += 1
         else:
-            text_field, extra_field = cloze_fields(note_type)
-            note = col.new_note(note_type)
+            text_field, extra_field = cloze_fields(nt)
+            note = col.new_note(nt)
             note[text_field] = text_html
             if extra_field:
                 note[extra_field] = extra_html
