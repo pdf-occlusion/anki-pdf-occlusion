@@ -99,7 +99,7 @@ def listing(units):
 
 
 
-PAD_Y, PAD_L, PAD_R = 0.30, 0.30, 0.50     # in word heights; Ravi's medians ~0.25 / 0.22 / 0.64
+PAD_Y, PAD_L, PAD_R = 0.30, 0.30, 0.50     # in word heights; hand-drawn medians ~0.25 / 0.22 / 0.64
 
 
 def _norm(t):

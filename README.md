@@ -71,8 +71,7 @@ Add-on code `783821131`, then restart Anki.
 
 ## Contact
 
-- Ravi Bandaru: ravi14.bandaru@gmail.com
-- Johanna Lee: johanna.lee@students.jefferson.edu
+support@pdf-occlusion.com
 
 ## License
 
