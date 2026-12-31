@@ -1173,7 +1173,13 @@ class OcclusionCanvas(QWidget):
             return
         if self._textbar is None:
             self._textbar = _TextBar(self)
+            # a click on the bar must not reach the slide under it
+            self._textbar.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         bar = self._textbar
+        # clicking the bar leaves the cursor in the text: were focus to go to the
+        # slide, the edit would end and outside the Text tool deselect the text box
+        # before the button acted on it
+        bar.setFocusProxy(self._editor)
         if not bar.isVisible():
             bar.restyle()
         bar.show_for(a)
