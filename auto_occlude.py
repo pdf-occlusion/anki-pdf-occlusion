@@ -1317,6 +1317,7 @@ class GeneratePanel(QFrame):
         self.more_toggle.setText("Fewer Settings" if on else "More Settings")
 
     def _refresh(self):
+        self.owner.sync_sign_in()
         if not hasattr(self, "left_label") or not self.lecture:
             return
         a, b = account(), self.balance or {}
@@ -1749,6 +1750,7 @@ class Run:
                 webbrowser.open(f"{SITE}/pricing/")
             elif isinstance(err, ServerError) and err.status == 401:
                 sign_out()
+                self.dlg.sync_sign_in()
                 showWarning("Your sign-in has expired. Sign in again from Generate.",
                             parent=self.dlg, title="PDF Occlusion")
             else:

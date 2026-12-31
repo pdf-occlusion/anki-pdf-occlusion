@@ -1074,6 +1074,12 @@ class PDFOcclusionDialog(QDialog):
         zoom_menu.aboutToShow.connect(self._sync_zoom_slider)
         self._zoom_label.setMenu(zoom_menu)
 
+        # there while this Anki is signed out, with or without a PDF open
+        self._sign_btn = QPushButton("Sign In")
+        self._sign_btn.setObjectName("secondary")
+        self._sign_btn.setAutoDefault(False)     # Return belongs to Create
+        self._sign_btn.clicked.connect(self._sign_in)
+
         self._auto_btn = QPushButton("Generate")
         self._auto_btn.setObjectName("generate")
         self._auto_btn.setIconSize(QSize(18, 18))
@@ -1090,6 +1096,7 @@ class PDFOcclusionDialog(QDialog):
 
         right.addWidget(self._zoom_label)
         right.addSpacing(2)
+        right.addWidget(self._sign_btn)
         right.addWidget(self._auto_btn)
         right.addWidget(self._create_btn)
 
@@ -1290,7 +1297,8 @@ class PDFOcclusionDialog(QDialog):
         # focus to be usable from the keyboard.
         for w in (self._draw_btn, self._select_btn, self._text_btn,
                   self._detect_btn, self._cloze_btn, self._auto_btn,
-                  self._zoom_label, self._open_btn, self._create_btn):
+                  self._zoom_label, self._open_btn, self._create_btn,
+                  self._sign_btn):
             w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         # Clicking the grey margin around the slide targets the scroll area,
         # not the canvas; without this it would take focus and cause the same
@@ -2240,7 +2248,22 @@ class PDFOcclusionDialog(QDialog):
         self._auto_btn.setEnabled(has and not getattr(self, "_auto_run", None))
         self._sync_notes_pdf_btn()
         self._sync_title()
+        self.sync_sign_in()
         self._refresh_count()
+
+    def sync_sign_in(self):
+        """Sign In shows only while signed out; Generate's panel calls this too."""
+        self._sign_btn.setVisible(not auto_occlude.account().get("token"))
+
+    def _sign_in(self):
+        # kept on the window, or its timer would never poll (see GeneratePanel._sign)
+        self._signin = auto_occlude.SignIn(self, self._signed_in)
+        self._signin.start()
+
+    def _signed_in(self):
+        self.sync_sign_in()
+        if self._generate is not None:
+            self._generate._signed_in()
 
     def _sync_title(self):
         """Lecture name, then where in it you are, e.g. 12 of 54."""
