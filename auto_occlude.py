@@ -1280,8 +1280,8 @@ class GeneratePanel(QFrame):
         """The slide on show, its boxes or the lecture changed."""
         before = self.lecture
         self.lecture = self.owner.generate_slides()
-        if self.lecture is None:
-            self.close_panel()
+        if self.lecture is None:        # no PDF open yet
+            self._refresh()
             return
         if before is None or before["pages"] != self.lecture["pages"]:
             if self.scope == "picked":
@@ -1298,7 +1298,7 @@ class GeneratePanel(QFrame):
             self.lecture = self.owner.generate_slides()
         boxes, quiz = make == "occlusion", make == "quiz"
         self._scope_row()
-        for key, on in (("scope", not quiz),     # a quiz is always made from the whole lecture
+        for key, on in (("scope", bool(self.lecture) and not quiz),     # a quiz is always made from the whole lecture
                         ("density", boxes), ("card_style", make == "atomic"),
                         ("quiz_style", quiz), ("quiz_count", quiz),
                         ("notes", bool((self.lecture or {}).get("notes")) and not quiz)):
@@ -1306,7 +1306,7 @@ class GeneratePanel(QFrame):
         self.more_toggle.setVisible(boxes)
         if not boxes:
             self._show_more(False)
-        if quiz and int(settings().get("quiz_count") or 0) == DEFAULTS["quiz_count"]:
+        if quiz and self.lecture and int(settings().get("quiz_count") or 0) == DEFAULTS["quiz_count"]:
             # a starting point that fits the lecture: about one question per two slides
             n = len((self.lecture or {}).get("pages", []))
             self.quiz_count.setValue(max(10, min(QUIZ_COUNT[1], round(n / 2))))
@@ -1318,7 +1318,7 @@ class GeneratePanel(QFrame):
 
     def _refresh(self):
         self.owner.sync_sign_in()
-        if not hasattr(self, "left_label") or not self.lecture:
+        if not hasattr(self, "left_label"):
             return
         a, b = account(), self.balance or {}
         signed = bool(a.get("token"))
@@ -1332,6 +1332,23 @@ class GeneratePanel(QFrame):
             self.credit_badge.setToolTip(f"{left:,} credits")
 
         make, quiz = self.make, self.make == "quiz"
+        self._notes["density"].setText({"fewer": "Main labels only", "balanced": "Recommended",
+                                        "more": "Every label and fact"}
+                                       .get(self._picked(self.density_btns, "balanced"), ""))
+        self._notes["card_style"].setText({"complete": "All key facts", "essentials": "High-yield only",
+                                           "scratch": "Starts with definitions"}
+                                          .get(self._picked(self.card_btns, "complete"), ""))
+        style = self.quiz_style.currentData()
+        self.exams.setText({v: e for v, _n, e in QUIZ_STYLES}.get(style, ""))
+        own = quiz and style == "custom"       # the one style that is nothing without them
+        self.custom.setPlaceholderText("Instructions" if own else "Instructions (Optional)")
+        if not self.lecture:            # no PDF open yet: that comes first
+            for w in (self.short_label, self.refer_btn, self.need_label, self.sign_link):
+                w.hide()
+            self.left_label.setText("")
+            self.start_btn.setText("Open PDF")
+            self.start_btn.setEnabled(True)
+            return
         chosen, total = self.slides(), len(self.lecture["pages"])
         n, q = len(chosen), self.quiz_count.value()
         self.owner.set_ticks(None if quiz else set(chosen), self.lecture["pages"])
@@ -1349,16 +1366,6 @@ class GeneratePanel(QFrame):
         old = len([i for i in chosen if i in self.lecture["boxed"]]) if make == "occlusion" else 0
         self._notes["scope"].setText(
             f"{n:,} of {total:,}" + (", replaces boxes" + (f" on {old:,}" if old < n else "") if old else ""))
-        self._notes["density"].setText({"fewer": "Main labels only", "balanced": "Recommended",
-                                        "more": "Every label and fact"}
-                                       .get(self._picked(self.density_btns, "balanced"), ""))
-        self._notes["card_style"].setText({"complete": "All key facts", "essentials": "High-yield only",
-                                           "scratch": "Starts with definitions"}
-                                          .get(self._picked(self.card_btns, "complete"), ""))
-        style = self.quiz_style.currentData()
-        self.exams.setText({v: e for v, _n, e in QUIZ_STYLES}.get(style, ""))
-        own = quiz and style == "custom"       # the one style that is nothing without them
-        self.custom.setPlaceholderText("Instructions" if own else "Instructions (Optional)")
 
         self.short_label.setText(
             f"Generate takes up to {self.max_slides:,} slides at a time. Choose fewer in the slide list." if too_many
@@ -1498,7 +1505,9 @@ class GeneratePanel(QFrame):
 
     # --- go, or close -------------------------------------------------------
     def _press(self):
-        if not account().get("token") and not self.guest:
+        if not self.lecture:
+            self.owner._open_pdf()
+        elif not account().get("token") and not self.guest:
             self._sign()
         elif self.short:
             left = _credits_left(self.balance or {}) or 0

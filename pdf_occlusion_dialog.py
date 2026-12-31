@@ -1626,7 +1626,7 @@ class PDFOcclusionDialog(QDialog):
         self._maybe_resume_sessions(silent=silent_resume)
 
         self._rail.reset_pages(self._page_sizes())
-        self._rail.setVisible(self._rail_btn.isChecked())
+        self._rail.setVisible(self._rail_btn.isChecked() or self._generate is not None)
         self._stack.setCurrentIndex(1)
         self._show_page()
         self._apply_default_zoom()
@@ -2204,7 +2204,7 @@ class PDFOcclusionDialog(QDialog):
     def _sync_lead(self):
         """Generate is the solid button until there are cards; then Create is.
         With the panel open, the panel's own button is the next step."""
-        lead = (self._auto_btn.isEnabled() and not self._create_btn.isEnabled()
+        lead = (bool(self._pages) and self._auto_btn.isEnabled() and not self._create_btn.isEnabled()
                 and self._generate is None)
         c = _colors()
         self._auto_btn.setIcon(_icon("auto", c, 18, color="#ffffff" if lead else c["accent_text"]))
@@ -2245,7 +2245,8 @@ class PDFOcclusionDialog(QDialog):
                   self._mode_seg):
             w.setEnabled(has)
         self._zoom_label.setVisible(has)
-        self._auto_btn.setEnabled(has and not getattr(self, "_auto_run", None))
+        # works with no PDF open too: its panel then asks for one
+        self._auto_btn.setEnabled(not getattr(self, "_auto_run", None))
         self._sync_notes_pdf_btn()
         self._sync_title()
         self.sync_sign_in()
@@ -2381,9 +2382,7 @@ class PDFOcclusionDialog(QDialog):
             telemetry.track("auto_occlude_closed")
             return
         doc = self._doc_for_page(self._page_index) if self._pages else None
-        if not doc:
-            return
-        telemetry.track("auto_occlude_open", pages=doc["count"],
+        telemetry.track("auto_occlude_open", pages=doc["count"] if doc else 0,
                         signed_in=bool(auto_occlude.account().get("token")))
         if self._cloze.isVisible():       # one panel at the right at a time
             self._open_cloze()
@@ -2392,8 +2391,9 @@ class PDFOcclusionDialog(QDialog):
         self._generate.closed.connect(self._close_generate)
         self._body.addWidget(self._generate)
         self._sync_lead()
-        self._rail.setVisible(True)       # its ticks are how slides are chosen
-        self._rail.set_current(self._page_index)
+        if doc:
+            self._rail.setVisible(True)   # its ticks are how slides are chosen
+            self._rail.set_current(self._page_index)
         self._refit()
 
     def _close_generate(self):
