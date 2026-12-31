@@ -1097,6 +1097,11 @@ class GeneratePanel(QFrame):
         self.start_btn.setStyleSheet(primary_qss)
         self.start_btn.setFixedHeight(36)
         self.start_btn.clicked.connect(self._press)
+        # out of credits: a friend is the other way to get some
+        self.refer_btn = QPushButton("Refer a Friend")
+        self.refer_btn.setObjectName("secondary")
+        self.refer_btn.clicked.connect(self._refer)
+        self.refer_btn.hide()
         # what is missing, when the credits don't cover the slides chosen
         self.short_label = QLabel()
         self.short_label.setWordWrap(True)
@@ -1117,6 +1122,7 @@ class GeneratePanel(QFrame):
         cost.addWidget(self.left_label)
         fl.addWidget(self.short_label)
         fl.addWidget(self.start_btn)
+        fl.addWidget(self.refer_btn)
         fl.addLayout(cost)
         root.addWidget(foot)
 
@@ -1358,6 +1364,10 @@ class GeneratePanel(QFrame):
             else f"{'This quiz' if quiz else 'This PDF' if n == total else 'This'} needs {need:,} credits. "
                  f"You have {left:,}." if self.short else "")
         self.short_label.setVisible(too_many or self.short)
+        refer = b.get("referral") or {}
+        self.refer_btn.setVisible(self.short and not too_many
+                                  and refer.get("friends", 0) < refer.get("friends_max", 0))
+        self.refer_btn.setToolTip(f"{refer.get('credits', 0):,} credits each")
         self.need_label.setText(f"Uses {n:,} of your {self.guest_left:,} free slide{'s' if self.guest_left != 1 else ''}"
                                 if self.guest else f"{need:,} credit{'s' if need != 1 else ''}")
         # signed out, there is no balance to compare with: only what an account comes with
@@ -1451,10 +1461,16 @@ class GeneratePanel(QFrame):
             m.addAction(", ".join(parts)).setEnabled(False)
         m.addSeparator()
         m.addAction("Buy Credits", lambda: webbrowser.open(f"{SITE}/pricing/"))
+        if b.get("referral"):
+            m.addAction("Refer a Friend", self._refer)
         m.addAction("Account", lambda: webbrowser.open(f"{SITE}/account/"))
         m.addAction("Leave a Review", self._review)
         m.addSeparator()
         m.addAction("Sign Out", self._sign)
+
+    def _refer(self):
+        telemetry.track("refer_friend")
+        webbrowser.open(f"{SITE}/account/#refer")
 
     def _review(self):
         telemetry.track("leave_review")

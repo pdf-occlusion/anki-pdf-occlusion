@@ -153,6 +153,11 @@ QPushButton#generate {{ background:{c['accent_tint']}; color:{c['accent_text']};
     border:1.5px solid {c['accent']}; }}
 QPushButton#generate:hover {{ background:{c['accent_tint_hover']}; }}
 QPushButton#generate:pressed {{ background:{c['accent_tint_down']}; }}
+QPushButton#generate[lead="true"] {{ background:{c['accent']}; color:white; }}
+QPushButton#generate[lead="true"]:hover {{ background:{c['accent_hover']};
+    border-color:{c['accent_hover']}; }}
+QPushButton#generate[lead="true"]:pressed {{ background:{c['accent_down']};
+    border-color:{c['accent_down']}; }}
 QPushButton#generate:disabled {{ background:{c['off_bg']}; color:{c['off_fg']};
     border-color:{c['off_bg']}; }}
 QPushButton#secondary {{ background:{c['btn']}; color:{c['text']};
@@ -1355,7 +1360,7 @@ class PDFOcclusionDialog(QDialog):
                   self._detect_btn, self._cloze_btn):
             b.setIcon(_icon(b.property("_icon"), c))
         self._open_btn.setIcon(_icon("open", c))
-        self._auto_btn.setIcon(_icon("auto", c, 18, color=c["accent_text"]))
+        self._sync_lead()
         self._title_btn.setIcon(_icon("caret", c, 16, color=c["text"]))
         self._rail.viewport().update()
         self._scroll.viewport().update()
@@ -2188,6 +2193,18 @@ class PDFOcclusionDialog(QDialog):
         return sum(text_card_count(c)
                    for cards in self._cloze_cards.values() for c in cards)
 
+    def _sync_lead(self):
+        """Generate is the solid button until there are cards; then Create is.
+        With the panel open, the panel's own button is the next step."""
+        lead = (self._auto_btn.isEnabled() and not self._create_btn.isEnabled()
+                and self._generate is None)
+        c = _colors()
+        self._auto_btn.setIcon(_icon("auto", c, 18, color="#ffffff" if lead else c["accent_text"]))
+        if self._auto_btn.property("lead") != lead:
+            self._auto_btn.setProperty("lead", lead)
+            self._auto_btn.style().unpolish(self._auto_btn)
+            self._auto_btn.style().polish(self._auto_btn)
+
     def _refresh_count(self):
         """The primary button says how many cards it would make, boxes and
         cloze together. It stays live at zero when there are cards out there
@@ -2198,6 +2215,7 @@ class PDFOcclusionDialog(QDialog):
             self._create_btn.set_count(0)
             self._create_btn.setToolTip("")
             self._create_btn.setEnabled(False)
+            self._sync_lead()
             self._sync_nav()
             return
         occlusion = self._expected_cards()
@@ -2208,6 +2226,7 @@ class PDFOcclusionDialog(QDialog):
             f"{occlusion} occlusion, {cloze} text" if cloze else "")
         pending = bool(self._cloze_stale) or any(d.get("note_map") for d in self._docs)
         self._create_btn.setEnabled(bool(n) or pending)
+        self._sync_lead()
         self._sync_nav()
         self._rail.refresh_row(self._page_index)
 
@@ -2349,6 +2368,7 @@ class PDFOcclusionDialog(QDialog):
         self._generate.start.connect(self._start_auto_occlude)
         self._generate.closed.connect(self._close_generate)
         self._body.addWidget(self._generate)
+        self._sync_lead()
         self._rail.setVisible(True)       # its ticks are how slides are chosen
         self._rail.set_current(self._page_index)
         self._refit()
@@ -2357,6 +2377,7 @@ class PDFOcclusionDialog(QDialog):
         panel, self._generate = self._generate, None
         if panel is None:
             return
+        self._sync_lead()
         self._body.removeWidget(panel)
         panel.hide()
         panel.deleteLater()
