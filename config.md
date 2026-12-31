@@ -1,18 +1,44 @@
-# PDF Occlusion — Config
+# PDF Occlusion
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `default_zoom` | `"fit"` or float | `"fit"` | Zoom applied when a PDF is opened. `"fit"` fits the slide to the window width; a number (e.g. `0.75`, `1.5`) is a fixed zoom level. |
-| `render_dpi_scale` | float | `2.0` | Resolution multiplier when rendering PDF pages to images. Higher = sharper cards at the cost of memory. Display size is unaffected — zoom stays relative to the page's natural size. |
-| `mask_color` | [R, G, B] | `[120, 120, 120]` | RGB fill colour of occlusion boxes that are NOT being tested (neutral grey). Used on the cards and for the editing preview. |
-| `highlight_color` | [R, G, B] | `[131, 110, 170]` | RGB fill colour of the box being tested on the question side (purple). Its outline is derived automatically (a darker shade). |
-| `mask_opacity` | int 0–255 | `255` | Opacity of the mask rectangles on the card. 255 = fully opaque. Lower values let the slide show through the masks — usually not what you want for occlusion. |
-| `editing_mask_opacity` | int 0–255 | `150` | Opacity of the mask rectangles **in the editing canvas**, before any card is made. `150` (the default) keeps the slide readable while you draw. Raise it to `255` and each box hides what it covers the moment it is drawn, so building the deck is itself a recall exercise. Press **P** at any time to see through the masks without changing this setting. Does not affect the cards — that is `mask_opacity`. |
-| `add_editor_button` | bool | `true` | Show a PDF icon in the Anki card-editor toolbar (like Image Occlusion Enhanced). |
-| `close_after_creating` | bool | `true` | Close the dialog automatically after cards are created. |
-| `note_type_name` | string | `"PDF Occlusion"` | Name of the note type to create/reuse. Change this to adopt an existing type. |
-| `default_deck` | string | `""` | Deck preselected in the dialog's deck picker. Empty string = the deck currently selected in Anki. You can always change it per session in the dialog. |
-| `show_all_shortcut` | string | `"g"` | Key that presses the **Show All** button while reviewing, revealing the whole slide (press again to put the masks back). Only does anything on the answer side of a PDF Occlusion card. Any Qt key name works — `"h"`, `"Shift+G"`, `"Ctrl+Shift+H"`. Set it to `""` to add no shortcut at all. Anki lets the last shortcut registered win, so choosing a key Anki already uses in the reviewer (`e`, `m`, `r`, `v`, `o`, `i`, `u`, `1`-`7`, space) takes that key over for as long as you are reviewing. |
-| `occlusion_mode` | `"ao"` / `"oa"` | `"ao"` | Default occlusion mode: `"ao"` = Hide All, Show One; `"oa"` = Hide One, Show One. Changeable per slide via the "This slide" picker and per box via right-click → Occlusion Mode. |
-| `pdf_hosting` | object | off | Lets the **Notes** / **Slides** buttons on a card open on your phone. Off by default: cards store the PDFs' paths on this computer, nothing leaves it, and the buttons work only in desktop Anki. To turn it on, set `folder` to a folder you serve on the web (typically your clone of a GitHub Pages repo, plus a subfolder, e.g. `"~/Developer/me.github.io/pdfs"`) and `base_url` to the address that folder is served at (`"https://me.github.io/pdfs/"`). **Create All Cards** then copies each PDF there and gives the cards its URL. If `folder` is inside a git clone and `git_push` is `true`, the add-on also commits those PDFs (and only those) and pushes them in the background, using whatever credentials that clone already pushes with. The add-on never stores a password or token: if `git push` works in that folder from a terminal, it works here. Set `git_push` to `false` to commit and push yourself. **Anything in that folder is public**, so only publish what you're allowed to share. |
-| `auto_occlude` | object | see below | The choices last made in the **Auto-occlude** window, kept for every PDF: `density` (`"fewer"`, `"balanced"`, `"more"`), `labels` (`"auto"`, `"key"`, `"all"`), `text` (`"key_phrase"`, `"whole_point"`), `tables` (`"per_cell"`, `"per_row"`), `skip_admin` (skip title, objective and reference slides), `custom` (your own instructions, up to 1,000 characters), `use_notes` and `scope` (`"empty"`, `"current"`, `"all"`). Easier to change in the window itself. Your sign-in key is not kept here but in the add-on's `user_files` folder, which Anki leaves alone on updates. |
+## Cards
+
+| Setting | Default | What It Does |
+|---------|---------|--------------|
+| `occlusion_mode` | `"ao"` | `"ao"` is Hide All: every box is covered and one is asked. `"oa"` is Hide One: only the box being asked is covered. You can switch any slide with the buttons at its bottom left, or any box by right-clicking it and choosing Occlusion Mode. |
+| `highlight_color` | `[131, 110, 170]` | Color of the box being asked, as red, green and blue from 0 to 255. |
+| `mask_color` | `[120, 120, 120]` | Color of the other boxes. |
+| `mask_opacity` | `255` | How solid the boxes are on cards, from 0 (invisible) to 255 (solid). Below 255, the answer can show through. |
+| `render_dpi_scale` | `2.0` | How sharp the slides are on cards. Higher is sharper but uses more memory. |
+| `default_deck` | `""` | The deck chosen when you open a PDF. Leave it empty for the deck you have selected in Anki. |
+| `note_type_name` | `"PDF Occlusion"` | The note type used for the cards. It is created if it does not exist. |
+
+## Window
+
+| Setting | Default | What It Does |
+|---------|---------|--------------|
+| `default_zoom` | `"fit"` | Zoom when a PDF opens. `"fit"` shows the whole slide. A number sets a fixed zoom, such as `1.5` for 150%. |
+| `editing_mask_opacity` | `150` | How solid the boxes are while you draw, from 0 to 255. At `255`, a box hides its text as soon as you draw it. Press `P` to see through the boxes at any time. This does not change your cards. |
+| `close_after_creating` | `true` | Close the window after making cards. |
+| `add_editor_button` | `true` | Show the PDF Occlusion button in Anki's card editor. |
+
+## Reviewing
+
+| Setting | Default | What It Does |
+|---------|---------|--------------|
+| `show_all_shortcut` | `"g"` | The key that shows every box once the answer is showing. Press it again to cover them. Use any key, such as `"h"` or `"Ctrl+Shift+H"`, or `""` for none. If Anki already uses the key while reviewing, this replaces it. |
+
+## Notes and Slides Buttons on Your Phone
+
+The Notes and Slides buttons on a card open PDFs on this computer. To make them work on your phone too, the PDFs have to be online. **Anyone with the link can open them, so only use PDFs you are allowed to share.**
+
+These go inside `pdf_hosting`:
+
+| Setting | Default | What It Does |
+|---------|---------|--------------|
+| `folder` | `""` | A folder that is published on the web, such as your copy of a GitHub Pages repository: `"~/Developer/me.github.io/pdfs"`. Leave it empty to keep this off. |
+| `base_url` | `""` | The web address of that folder: `"https://me.github.io/pdfs/"`. |
+| `git_push` | `true` | Publish new PDFs for you when you click Create, if the folder is a git repository you can already push to. Set it to `false` to publish them yourself. |
+
+## Generate
+
+`auto_occlude` remembers what you last chose in Generate. Change those choices in Generate itself.

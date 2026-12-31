@@ -1,73 +1,107 @@
 # <img alt="PDF Occlusion logo" src="logo.svg" height="60" align="absmiddle"> ‎ ‎ ‎PDF Occlusion
 
 [![Anki](https://img.shields.io/badge/Anki-23.10%2B-836EAA?style=flat-square)](https://apps.ankiweb.net)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-836EAA?style=flat-square)](https://github.com/pdf-occlusion/anki-pdf-occlusion)
+[![Platform](https://img.shields.io/badge/platform-macOS%2C%20Windows%2C%20Linux-836EAA?style=flat-square)](https://ankiweb.net/shared/info/783821131)
 [![License](https://img.shields.io/badge/license-MIT-836EAA?style=flat-square)](LICENSE)
-[![Website](https://img.shields.io/badge/website-pdf--occlusion.github.io-836EAA?style=flat-square)](https://pdf-occlusion.github.io)
+[![Website](https://img.shields.io/badge/website-pdf--occlusion.com-836EAA?style=flat-square)](https://pdf-occlusion.com)
 
-**PDF Occlusion** is an Anki add-on that creates image occlusion cards directly from PDF lecture slides. No more importing one image at a time. Open any PDF (or several at once), draw boxes over what you want to memorize, and generate cards in bulk. Built for studying from slide-heavy lectures.
+**PDF Occlusion** is an Anki add-on that turns lecture PDFs into flashcards. Open a PDF, draw boxes over what you want to learn, and make the cards for a whole lecture at once.
 
 ![PDF Occlusion](screenshots/demo.gif)
 
 ## Install
 
-Add-on code `783821131`, then restart Anki.
+1. In Anki, open `Tools > Add-ons > Get Add-ons`.
+2. Paste the code `783821131`.
+3. Restart Anki.
 
-## Quick Start
+## Make Cards
 
-1. `Tools → PDF Occlusion`, or `Ctrl+Shift+P` in the card editor.
-2. Open a PDF with the folder button (`Ctrl+O`), one file or several. Its menu lists recent sessions.
-3. Drag boxes over what you want to memorize, or press `F` and drag over a region to have them placed for you. The slides are down the left; a dot marks the ones you have worked on.
-4. Click the lecture title to set the deck, then the purple Create Cards button at the top right.
+1. Open `Tools > PDF Occlusion`.
+2. Click **Open PDF** and choose one or more PDFs.
+3. Drag boxes over what you want to hide. Or press `F` and drag over an area to have its text boxed for you.
+4. Click the lecture title to choose a deck.
+5. Click **Create**.
+
+Your boxes are saved with each PDF. To change them later, open the PDF again from the folder button, edit, and click **Create** to update the cards.
+
+**Hide All** covers every box and asks for one. **Hide One** covers only the box being asked. Switch between them at the bottom left of each slide.
+
+## Text Cards
+
+Press `Ctrl+Shift+V` to make cloze or front and back cards from the words on a slide.
+
+## Generate
+
+Click **Generate** to have boxes, text cards or a practice quiz made for you. You can try it on a few slides without an account. After that, sign in with Google for free credits. See [pricing](https://pdf-occlusion.com/pricing/).
+
+Everything else in the add-on is free and needs no account.
+
+## Review a Whole Slide
+
+On a deck with PDF Occlusion cards due, click **Whole Slide** to review a slide at a time. Uncover each box and grade it. Every box is still its own card, on its own schedule.
+
+## On the Web
+
+[PDF Occlusion Web](https://pdf-occlusion.com/make/) works in a browser, including on a tablet or phone. Send your cards to Anki by signing in to the add-on with the same Google account, or download them as a deck.
 
 ## Shortcuts
 
+On a Mac, use `Cmd` in place of `Ctrl`.
+
+### Tools
+
 | Key | Action |
 |-----|--------|
-| `D` / `V` / `T` | Draw / Select / Text tool |
-| `F` | Detect — then drag over the area to scan |
-| `P` | Peek through the masks |
-| `G` / `U` | Group / ungroup selection |
-| `N` | Note on selected box(es) |
-| `Del` / `Backspace` | Remove selected box(es) |
-| `Esc` | Clear selection |
-| `←` / `→` | Slides — nudges selected boxes instead |
-| `PgUp` / `PgDn` | Slides (always) |
-| `Ctrl+A` | Select all boxes on the slide |
-| `Ctrl+C` / `Ctrl+V` | Copy / paste boxes, across slides too |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
-| `Ctrl+` / `Ctrl-` / `Ctrl+0` | Zoom in / out / fit |
-| `Shift`+drag box | Move a grouped box's whole group |
-| `Shift`+draw | New box joins the selection's group |
-| `Shift`+rotate | Snap to 15° |
-| Pinch / `Ctrl`+scroll | Zoom at the pointer |
-| `Ctrl+Shift+V` | Cloze composer |
-| `Ctrl+Shift+C` | Wrap selection as a cloze |
-| `Ctrl+Return` | File the cloze card |
-| `Ctrl+Shift+P` | Open from the card editor |
-| `g` | **While reviewing** — show all / hide all |
-| `Space` | **Whole slide** — uncover the next box, then mark it right |
-| `1` / `3` | **Whole slide** — wrong / right |
+| `D` | Draw |
+| `V` | Select |
+| `T` | Text |
+| `F` | Detect: drag over an area to box its text |
+| `P` | See through the boxes |
+| `Ctrl+Shift+V` | Text cards |
+| `Ctrl+O` | Open a PDF |
 
-## Configuration
+### Boxes
 
-`Tools → Add-ons → PDF Occlusion → Config`
+| Key | Action |
+|-----|--------|
+| `G`, `U` | Group, ungroup |
+| `N` | Add a note |
+| `Delete` | Remove |
+| `Arrow keys` | Nudge the selected boxes |
+| `Shift`+draw | Add the new box to the selected box's group |
+| `Ctrl+A` | Select all on the slide |
+| `Ctrl+C`, `Ctrl+V` | Copy, paste (works across slides) |
+| `Ctrl+Z`, `Ctrl+Shift+Z` | Undo, redo |
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `occlusion_mode` | `string` | `"ao"` | `"ao"` = Hide All, Show One; `"oa"` = Hide One, Show One |
-| `mask_color` | RGB | `[120, 120, 120]` | Boxes not being tested |
-| `highlight_color` | RGB | `[131, 110, 170]` | The box being tested |
-| `mask_opacity` | int 0–255 | `255` | Mask opacity **on cards** |
-| `editing_mask_opacity` | int 0–255 | `150` | Mask opacity **in the editor**. At `255` a box hides its content as you draw it; `P` peeks through |
-| `show_all_shortcut` | `string` | `"g"` | Key that reveals the whole slide while reviewing. `""` for none |
-| `render_dpi_scale` | `float` | `2.0` | Render resolution — higher = sharper cards, more memory |
-| `default_zoom` | `"fit"` / `float` | `"fit"` | Zoom when a PDF opens |
-| `default_deck` | `string` | `""` | Deck preselected in the picker |
-| `note_type_name` | `string` | `"PDF Occlusion"` | Note type to create or reuse |
-| `add_editor_button` | `bool` | `true` | Show the toolbar button in the card editor |
-| `close_after_creating` | `bool` | `true` | Close the dialog once cards are created |
-| `pdf_hosting` | object | off | Publish the Notes / Slides PDFs so the card buttons open on your phone: `folder` you serve on the web (e.g. a GitHub Pages clone), its `base_url`, and `git_push` to commit and push them for you with your own git credentials. Off = cards keep local paths, desktop only. Published PDFs are public |
+### Moving Around
+
+| Key | Action |
+|-----|--------|
+| `Left`, `Right` | Previous, next slide |
+| `Ctrl+=`, `Ctrl+-` | Zoom in, out |
+| `Ctrl+0` | Fit the slide |
+
+### Reviewing
+
+| Key | Action |
+|-----|--------|
+| `G` | Show every box, after the answer is shown |
+| `Space` | Whole Slide: uncover the next box, then again for Good |
+| `1` `2` `3` `4` | Whole Slide: Again, Hard, Good, Easy |
+
+## Settings
+
+Open `Tools > Add-ons`, select PDF Occlusion and click **Config**. The main settings:
+
+| Setting | What It Does |
+|---------|--------------|
+| `occlusion_mode` | `"ao"` for Hide All, `"oa"` for Hide One |
+| `default_deck` | The deck chosen when you open a PDF |
+| `highlight_color` | Color of the box being asked |
+| `mask_color` | Color of the other boxes |
+| `show_all_shortcut` | The key that shows every box while reviewing |
+| `close_after_creating` | Whether the window closes after making cards |
 
 ## Contact
 
@@ -75,4 +109,4 @@ support@pdf-occlusion.com
 
 ## License
 
-MIT. See the included `LICENSE` file.
+[MIT](LICENSE)
