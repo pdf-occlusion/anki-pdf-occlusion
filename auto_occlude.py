@@ -949,7 +949,10 @@ class GeneratePanel(QFrame):
         self.setStyleSheet(self._qss(self.c))
         s = settings()
         self.saved = s
-        self.balance, self.free_pages = None, 60
+        self.balance, self.free_pages = None, 0     # free_pages: what a new account gets here
+        # slides this computer can make before signing in, the credit packs on
+        # sale and the most slides in one run: the server says
+        self.guest_left, self.packs, self.max_slides = 0, [], 150
         self.make = s.get("make") if s.get("make") in [m[0] for m in MAKES] else "occlusion"
         self.scope, self.ticked = s.get("scope"), set()     # ticked: slides chosen one by one (scope "picked")
         self.short = False
@@ -1094,13 +1097,25 @@ class GeneratePanel(QFrame):
         self.start_btn.setStyleSheet(primary_qss)
         self.start_btn.setFixedHeight(36)
         self.start_btn.clicked.connect(self._press)
+        # what is missing, when the credits don't cover the slides chosen
+        self.short_label = QLabel()
+        self.short_label.setWordWrap(True)
+        self.short_label.hide()
         self.need_label, self.left_label = QLabel(), QLabel()
         self.need_label.setObjectName("need")
         self.left_label.setObjectName("note")
+        # beside the free slides: signing in for all of those chosen
+        self.sign_link = QPushButton()
+        self.sign_link.setObjectName("link")
+        self.sign_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sign_link.clicked.connect(self._sign)
+        self.sign_link.hide()
         cost = QHBoxLayout()
         cost.addWidget(self.need_label)
+        cost.addWidget(self.sign_link)
         cost.addStretch(1)
         cost.addWidget(self.left_label)
+        fl.addWidget(self.short_label)
         fl.addWidget(self.start_btn)
         fl.addLayout(cost)
         root.addWidget(foot)
@@ -1317,6 +1332,12 @@ class GeneratePanel(QFrame):
         # one balance: a credit per slide for boxes or cards, two per quiz question
         need = q * int(costs.get("question", 2)) if quiz else n * int(costs.get("slide", 1))
         self.short = signed and left is not None and need > left
+        self.need = need
+        # the first few slides can be made before signing in; a quiz can't
+        self.guest = not signed and not quiz and n > 0 and self.guest_left > 0
+        some = self.guest and n > self.guest_left       # only the first of those chosen
+        too_many = not quiz and not self.guest and n > self.max_slides
+        pack = self._pack_for(need - left) if self.short else None
 
         old = len([i for i in chosen if i in self.lecture["boxed"]]) if make == "occlusion" else 0
         self._notes["scope"].setText(
@@ -1332,21 +1353,49 @@ class GeneratePanel(QFrame):
         own = quiz and style == "custom"       # the one style that is nothing without them
         self.custom.setPlaceholderText("Instructions" if own else "Instructions (Optional)")
 
-        self.need_label.setText(f"{need:,} credit{'s' if need != 1 else ''}")
+        self.short_label.setText(
+            f"Generate takes up to {self.max_slides:,} slides at a time. Choose fewer in the slide list." if too_many
+            else f"{'This quiz' if quiz else 'This PDF' if n == total else 'This'} needs {need:,} credits. "
+                 f"You have {left:,}." if self.short else "")
+        self.short_label.setVisible(too_many or self.short)
+        self.need_label.setText(f"Uses {n:,} of your {self.guest_left:,} free slide{'s' if self.guest_left != 1 else ''}"
+                                if self.guest else f"{need:,} credit{'s' if need != 1 else ''}")
+        # signed out, there is no balance to compare with: only what an account comes with
+        offer = not signed and not self.guest
+        self.need_label.setVisible(not some and not offer)
+        self.sign_link.setVisible(some)
+        self.sign_link.setText(f"Sign In for All {n:,}" if n <= self.max_slides else "Sign In for More")
         self.need_label.setProperty("short", self.short)
         self.need_label.style().unpolish(self.need_label)
         self.need_label.style().polish(self.need_label)
-        self.left_label.setText(f"{self.free_pages:,} free credits" if not signed
+        self.left_label.setText(f"New accounts get {self.free_pages:,} free credits" if offer and self.free_pages
                                 else f"{left:,} left" if left is not None else "")
 
         what = "Make Boxes" if make == "occlusion" else "Make Cards"
         self.start_btn.setText(
-            "Sign In" if not signed else "Buy Credits" if self.short
+            "Sign In" if not signed and not self.guest and not too_many
+            else (f"Get {pack['credits']:,} Credits for {pack['amount']}" if pack else "Buy Credits")
+            if self.short and not too_many
+            else f"Try the First {self.guest_left:,} Slides Free" if some and self.guest_left > 1
+            else "Try the First Slide Free" if some
             else f"Make {q:,} Questions" if quiz else what if not n
             else f"{what} on This Slide" if self.scope == "current"
             else f"{what} on {n:,} Slide{'s' if n != 1 else ''}")
         missing = own and not self.custom.toPlainText().strip()
-        self.start_btn.setEnabled(not signed or self.short or (n > 0 and not missing))
+        self.start_btn.setEnabled(not too_many and (
+            (not signed and not self.guest) or self.short or (n > 0 and not missing)))
+
+    def _pack_for(self, missing: int):
+        """The pack to suggest: Medium, or Large when that is what covers what is missing.
+        The pricing page has all of them."""
+        packs = sorted((p for p in self.packs if p.get("id") != "pack_small"), key=lambda p: p["credits"])
+        return next((p for p in packs if p["credits"] >= missing), packs[-1] if packs else None)
+
+    def _from_server(self, b: dict):
+        packs = b.get("packs")
+        self.packs = [p for p in packs if isinstance(p, dict) and p.get("credits") and p.get("amount")] \
+            if isinstance(packs, list) else []
+        self.max_slides = int(b.get("max_slides") or 150)
 
     # --- account ----------------------------------------------------------
     def _app_state(self, state):
@@ -1369,9 +1418,12 @@ class GeneratePanel(QFrame):
         in_background(lambda: call("/v1/me", token=a["token"], timeout=20), alive(self._got_balance))
 
     def _got_health(self, res, err):
-        if not err and isinstance(res, dict) and (res.get("free_credits") or res.get("free_pages")):
-            self.free_pages = int(res.get("free_credits") or res["free_pages"])
-            self._refresh()
+        if err or not isinstance(res, dict):
+            return
+        self.free_pages = int(res.get("free_credits") or res.get("free_pages") or 0)
+        self._from_server(res)
+        self.guest_left = int(res.get("guest_left") or 0)
+        self._refresh()
 
     def _got_balance(self, me, err):
         if err:
@@ -1380,6 +1432,7 @@ class GeneratePanel(QFrame):
             self.balance = None
         else:
             self.balance = me
+            self._from_server(me)
         self._refresh()
 
     def _fill_account_menu(self):
@@ -1428,12 +1481,16 @@ class GeneratePanel(QFrame):
 
     # --- go, or close -------------------------------------------------------
     def _press(self):
-        if not account().get("token"):
+        if not account().get("token") and not self.guest:
             self._sign()
         elif self.short:
-            webbrowser.open(f"{SITE}/pricing/")
+            left = _credits_left(self.balance or {}) or 0
+            telemetry.track("buy_credits", need=self.need, left=left)
+            webbrowser.open(f"{SITE}/pricing/?need={self.need - left}")
         else:
             s, chosen = self._gather(), self.slides()
+            if self.guest:
+                chosen = chosen[:self.guest_left]
             # ticks are for one run, so what is remembered is never "picked"
             run = dict(s, scope="all" if self.make == "quiz" else self.scope)
             self._leave(s)
@@ -1668,7 +1725,9 @@ class Run:
             telemetry.track("auto_occlude_error", stage="start", status=getattr(err, "status", 0),
                             message=str(err)[:200])
             self.progress.close()
-            if isinstance(err, ServerError) and err.status == 402:
+            if isinstance(err, ServerError) and err.data.get("sign_in"):
+                showWarning(f"{err}. Open Generate again to sign in.", parent=self.dlg, title="PDF Occlusion")
+            elif isinstance(err, ServerError) and err.status == 402:
                 showWarning(f"{err}. Get more on the pricing page.",
                             parent=self.dlg, title="PDF Occlusion")
                 webbrowser.open(f"{SITE}/pricing/")
